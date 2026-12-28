@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>Sagar — AR Card Experience</title>
+  <link rel="stylesheet" href="css/style.css?v=4" />
+
+  <!--
+    ═══════════════════════════════════════════════════════
+    Three.js r160  +  MindAR 1.2.5  via ESM Import Maps
+    No bundler needed — works directly in the browser
+    ═══════════════════════════════════════════════════════
+  -->
+  <script type="importmap">
+    {
+      "imports": {
+        "three":              "https://unpkg.com/three@0.160.0/build/three.module.js",
+        "three/addons/":      "https://unpkg.com/three@0.160.0/examples/jsm/",
+        "mindar-image-three": "https://cdn.jsdelivr.net/npm/mind-ar@1.2.5/dist/mindar-image-three.prod.js"
+      }
+    }
+  </script>
+</head>
+<body>
+
+  <!-- ① LOADING SCREEN — shown while MindAR initialises -->
+  <div id="loading-screen">
+    <div class="crystal-loader">
+      <div class="crystal-spin">💎</div>
+    </div>
+    <p class="load-title">Initialising AR…</p>
+    <p class="load-sub">Please allow camera access</p>
+  </div>
+
+  <!-- ② SCAN HINT — shown after camera is ready, before card is found -->
+  <div id="scan-hint" class="hidden">
+    <!-- Animated corner brackets -->
+    <div class="corner tl"></div>
+    <div class="corner tr"></div>
+    <div class="corner bl"></div>
+    <div class="corner br"></div>
+    <p class="scan-text">Point camera at business card</p>
+  </div>
+
+  <!-- ③ AR WebGL canvas lives here -->
+  <div id="ar-container"></div>
+
+  <!-- ④ Hidden video element feeding the 3D card VideoTexture -->
+  <video id="promo-video" class="ar-video-source" src="./Testing/Video.mp4" playsinline webkit-playsinline preload="auto"></video>
+
+  <!-- ⑤ AR logic -->
+  <script type="module" src="js/ar.js?v=4"></script>
+
+</body>
+</html>

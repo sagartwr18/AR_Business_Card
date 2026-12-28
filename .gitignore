@@ -1,0 +1,16 @@
+# Unused alternate AR designs (not imported by js/ar.js)
+js/designs/diorama.js
+js/designs/jarvis.js
+js/designs/particles.js
+js/designs/pedestal.js
+js/designs/portal.js
+js/designs/vault.js
+
+# Unused reference / planning files
+Testing/AR Logo Design Idea.mp4
+ARIdeas.md
+ShortVideo.md
+
+# OS / Editor files
+.DS_Store
+Thumbs.db
