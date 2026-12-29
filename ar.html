@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
   <title>Sagar — AR Card Experience</title>
-  <link rel="stylesheet" href="css/style.css?v=4" />
+  <link rel="stylesheet" href="css/style.css?v=8" />
 
   <!--
     ═══════════════════════════════════════════════════════
@@ -24,13 +24,26 @@
 </head>
 <body>
 
-  <!-- ① LOADING SCREEN — shown while MindAR initialises -->
+  <!-- ① LOADING SCREEN — light theme, matches the landing page -->
   <div id="loading-screen">
-    <div class="crystal-loader">
-      <div class="crystal-spin">💎</div>
+    <div class="load-visual" aria-hidden="true">
+      <span class="ring ring-1"></span>
+      <span class="ring ring-2"></span>
+      <span class="ring ring-3"></span>
+      <div class="cube-float">
+        <div class="cube">
+          <span class="face front"></span>
+          <span class="face back"></span>
+          <span class="face right"></span>
+          <span class="face left"></span>
+          <span class="face top"></span>
+          <span class="face bottom"></span>
+        </div>
+      </div>
     </div>
     <p class="load-title">Initialising AR…</p>
     <p class="load-sub">Please allow camera access</p>
+    <div class="load-bar" aria-hidden="true"><span></span></div>
   </div>
 
   <!-- ② SCAN HINT — shown after camera is ready, before card is found -->
@@ -50,7 +63,7 @@
   <video id="promo-video" class="ar-video-source" src="./Testing/Video.mp4" playsinline webkit-playsinline preload="auto"></video>
 
   <!-- ⑤ AR logic -->
-  <script type="module" src="js/ar.js?v=4"></script>
+  <script type="module" src="js/ar.js?v=9"></script>
 
 </body>
 </html>

@@ -232,8 +232,10 @@ export function createDroneLogoDesign(parentGroup, options = {}) {
   let userRotY = 0;
   let isDragging = false;
   let didDrag = false;
+  let dragDistance = 0;
   let prevX = 0;
   let prevY = 0;
+  const DRAG_THRESHOLD_PX = 6; // ignore finger tremor until the drag really starts
 
   function stopVideo() {
     if (!videoEl) return;
@@ -307,6 +309,7 @@ export function createDroneLogoDesign(parentGroup, options = {}) {
     if (!active) return;
     isDragging = true;
     didDrag = false;
+    dragDistance = 0;
     const { x, y } = getXY(e);
     prevX = x;
     prevY = y;
@@ -317,11 +320,17 @@ export function createDroneLogoDesign(parentGroup, options = {}) {
     const { x, y } = getXY(e);
     const dx = x - prevX;
     const dy = y - prevY;
-    if (Math.abs(dx) > 4 || Math.abs(dy) > 4) didDrag = true;
-    userRotY = THREE.MathUtils.clamp(userRotY + dx * 0.008, -0.75, 0.75);
-    userRotX = THREE.MathUtils.clamp(userRotX + dy * 0.006, -0.55, 0.55);
     prevX = x;
     prevY = y;
+
+    // A tap with a 1–3 px finger wobble must not rotate (and twitch) the logo,
+    // so total movement has to pass a small threshold before a drag begins.
+    dragDistance += Math.abs(dx) + Math.abs(dy);
+    if (!didDrag && dragDistance < DRAG_THRESHOLD_PX) return;
+    didDrag = true;
+
+    userRotY = THREE.MathUtils.clamp(userRotY + dx * 0.008, -0.75, 0.75);
+    userRotX = THREE.MathUtils.clamp(userRotX + dy * 0.006, -0.55, 0.55);
   };
 
   const onUp = () => {

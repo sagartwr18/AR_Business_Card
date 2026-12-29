@@ -1,106 +1,102 @@
 # 💎 AR Living Business Card
+
 **Sagar · kivastech.com**
 
-A WebAR experience — scan your business card and watch a holographic gem + buttons appear in AR, directly in the mobile browser. No app required.
+A WebAR experience — point your phone camera at the business card and an interactive 3D design appears on top of it, right in the mobile browser. No app needed.
+
+The original card experience (Drone-Show logo + video playing inside the card) is the default. Five newer premium designs can be opened with `?design=1…5`.
+
+---
+
+## 🎨 Designs
+
+Open `ar.html` with a `design` value in the link:
+
+| Link | Design | What it does |
+|---|---|---|
+| `ar.html` | Drone-Show Logo + Video *(default)* | The original experience — logo made of floating particles, tap it to play the video inside the card. |
+| `ar.html?design=1` | **Living Glass Card** | A frosted glass slab rises over the card with the OMI mark on it. Tap it to flip the slab and see the monogram on the back. |
+| `ar.html?design=2` | **Studio Product Reveal** | A cosmetic bottle stands on a round pedestal like a studio product shot. Drag to spin it, tap the numbered markers to see product details. |
+| `ar.html?design=3` | **Kinetic Chrome Logo** | Liquid chrome pours in and settles into the OMI logo. Tap the logo to switch between silver, champagne gold and rose gold. |
+| `ar.html?design=4` | **Cinematic Video Card** | A framed video card floats above the card. Tap to play or pause; it keeps its place when the card is lost and found again. |
+| `ar.html?design=5` | **Services Card Deck** | A fanned deck of four service cards. Tap the front card to flip it, tap a side card to bring it forward, tap the background to go to the next card, or drag to shuffle. |
+
+Any other `design` value simply falls back to the default experience.
+
+All five premium designs share one look: dark ink and charcoal surfaces, ivory text, champagne-gold accents, serif headlines and soft studio reflections. The shared building blocks live in `js/designs/premiumKit.js`.
 
 ---
 
 ## 📁 Project Structure
+
 ```
 AR Portfolio Project/
-├── index.html          ← Landing page (desktop/share link)
-├── ar.html             ← The AR camera experience
+├── index.html                  ← Landing page
+├── ar.html                     ← The AR camera experience (?design=1…5)
 ├── css/
-│   └── style.css       ← All styles
+│   └── style.css               ← All styles
 ├── js/
-│   └── ar.js           ← AR logic (MindAR + Three.js)
-└── assets/
-    ├── card.mind       ← ⚠️ YOU MUST GENERATE THIS (see Step 1)
-    ├── card-design.jpg ← Your business card image (source for .mind)
-    └── qr-code.png     ← QR pointing to your live ar.html URL
+│   ├── ar.js                   ← AR setup, design routing, tap handling
+│   └── designs/
+│       ├── premiumKit.js       ← Shared helpers (studio lighting, logo mask, canvas text, easing)
+│       ├── droneLogo.js        ← Default design
+│       ├── glassCard.js        ← ?design=1
+│       ├── studioProduct.js    ← ?design=2
+│       ├── chromeLogo.js       ← ?design=3
+│       ├── cinematicVideo.js   ← ?design=4
+│       └── cardDeck.js         ← ?design=5
+├── assets/
+│   ├── card.mind               ← MindAR target compiled from the printed card
+│   └── Logo.png                ← OMI Cosmetics logo (source for the 3D logos)
+└── Testing/
+    └── Video.mp4               ← Promo video played by designs 0 (default) and 4
 ```
 
 ---
 
-## 🚀 Quick Start (3 Steps)
+## 🧪 Testing
 
-### Step 1 — Design your business card & compile the target
-
-1. Design your card in **Canva** (free): https://canva.com
-   - Include your name, role, logo — high contrast works best
-   - Export as JPG → save as `assets/card-design.jpg`
-
-2. Go to MindAR compiler: **https://hiukim.github.io/mind-ar-js-doc/tools/compiler**
-3. Upload `card-design.jpg`
-4. Wait for compilation → click **Export**
-5. Rename downloaded file to `card.mind` → place in `assets/card.mind`
-
-> 💡 For quick testing, use this free sample target image:
-> https://hiukim.github.io/mind-ar-js-doc/samples/getting-started/assets/card-example/card.png
-> And download its matching .mind file from MindAR's GitHub examples.
-
----
-
-### Step 2 — Deploy to get a live HTTPS link
-
-**Option A — Netlify Drop (easiest, 30 seconds):**
-1. Go to https://app.netlify.com/drop
-2. Drag your entire project folder into the page
-3. Get a live URL like `https://abc123.netlify.app`
-
-**Option B — GitHub Pages:**
-1. Push to GitHub repo
-2. Settings → Pages → Deploy from main branch
-3. Live at `https://yourusername.github.io/repo-name/`
-
----
-
-### Step 3 — Generate QR code
-
-1. Take your live URL + `/ar.html` → e.g. `https://abc123.netlify.app/ar.html`
-2. Go to https://qrcode-monkey.com
-3. Paste URL → style with purple color → download as `assets/qr-code.png`
-4. Print on your business card or display on screen
-
----
-
-## 🧪 Local Testing
+### On a computer
 
 ```bash
-# Requires Node.js
 npx serve .
 ```
-Then open `http://localhost:3000/ar.html` in your browser.
 
-For phone testing (needs HTTPS), use ngrok:
-```bash
-npx serve . &
-npx ngrok http 3000
-# Open the https://xxxx.ngrok.io/ar.html link on your phone
+Then open `http://localhost:3000/ar.html?design=1` in Chrome (webcam is used for the AR camera).
+
+### On a phone
+
+A phone needs HTTPS to use the camera. Deploy the folder (Vercel / Netlify) or tunnel localhost with ngrok, then open the link on the phone and allow camera access:
+
+```
+https://<your-site>/ar.html
+https://<your-site>/ar.html?design=1
+...
+https://<your-site>/ar.html?design=5
 ```
 
 ---
 
-## 🎨 Customise
+## ⚙️ How it works
 
-All links are in one place at the top of `js/ar.js`:
+- **Tracking:** MindAR.js 1.2.5 (image tracking, `assets/card.mind`).
+- **3D:** Three.js r160, loaded through an import map — no bundler, no build step.
+- **Routing:** `js/ar.js` checks the `design` value against a fixed list and loads the matching file from `js/designs/`. If a design fails to load or start, it falls back to the default one.
+- **Cache busting:** files are imported with `?v=N` (for example `cardDeck.js?v=1`). Bump the number whenever that file changes.
 
-```js
-const CONFIG = {
-  mindFile: './assets/card.mind',
-  buttons: [
-    { label: '🌐  Portfolio', color: '#7c3aed', url: 'https://kivastech.com/' },
-    { label: '💼  GitHub',    color: '#1d4ed8', url: 'https://github.com/sagartwr18' },
-    { label: '🔗  LinkedIn',  color: '#0369a1', url: 'https://www.linkedin.com/in/sagartwr18/' },
-    { label: '📩  Email',     color: '#065f46', url: 'mailto:sagartwr18@gmail.com' },
-  ],
-  gem: {
-    color:     0x00e5ff,   // cyan
-    wireColor: 0xa78bfa,   // purple
-    emissive:  0x004466,
-  },
-};
-```
+### Tracking stability
+
+Tuned in `CONFIG` at the top of `js/ar.js`:
+
+| Setting | Value | Effect |
+|---|---|---|
+| `filterMinCF` | `0.0001` | Steadier position while the phone is still |
+| `filterBeta` | `1` | Steadier position while the phone is moving |
+| `warmupTolerance` | `5` | Frames needed before the target counts as found |
+| `missTolerance` | `10` | Frames a lost target is still remembered |
+| `maxPixelRatio` | `1.5` | Caps render resolution on high-DPR phones |
+
+If the design feels floaty while moving the phone, raise `filterBeta` in small steps (`1 → 3 → 10`).
 
 ---
 
@@ -122,8 +118,7 @@ const CONFIG = {
 |---|---|
 | AR Tracking | MindAR.js 1.2.5 |
 | 3D Rendering | Three.js r160 |
-| 3D Model | Pure Three.js geometry (OctahedronGeometry) |
-| Buttons | HTML5 Canvas → Three.js CanvasTexture |
-| Hosting | Netlify / GitHub Pages |
+| Geometry & Effects | Pure Three.js, canvas textures, custom shaders |
+| Hosting | Vercel / Netlify / GitHub Pages |
 
 No bundler, no build step — pure HTML/JS/CSS.
