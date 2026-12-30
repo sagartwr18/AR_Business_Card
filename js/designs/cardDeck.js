@@ -3,12 +3,23 @@
  * deck of four enamel service cards floats above it, always facing the
  * phone. Swipe/drag to shuffle, tap the front card to flip it, tap a side
  * card to bring it forward, tap the background to advance.
+ *
+ * Smoothness notes (real-phone tuning):
+ *  - The stage is anchored to a one-euro filtered copy of the tracked card
+ *    centre (screen x/y lightly, depth harder) so pose jitter doesn't shake
+ *    or slide the deck, while deliberate phone moves stay tight.
+ *  - Tracking spikes are speed-clamped; jumping to a new place (re-found)
+ *    is handled by snapping the filter and easing the deck back in.
+ *  - Deck position / flip use lightly damped springs and flicks carry
+ *    velocity, so swipes, snaps and flips settle softly.
+ *  - The body material is a plain dark basic material and all card textures
+ *    are uploaded at init, so the first reveal doesn't hitch on phones.
  */
 import * as THREE from 'three';
 import {
-  getStudioEnv, canvasTexture, makeCanvas,
+  canvasTexture, makeCanvas,
   roundRectPath, roundedRectShape, drawSpacedText,
-  easeOutCubic, damp, smoothstep, clamp01, disposeTree,
+  easeOutCubic, smoothstep, clamp01, disposeTree,
 } from './premiumKit.js?v=1';
 
 export const DESIGN_META = {
@@ -19,8 +30,10 @@ export const DESIGN_META = {
 
 const COUNT = 4;
 const CW = 0.84;             // front card width above the printed card
-const FW = 720;              // card-face canvas (crisp when large on screen)
-const FH = 1013;
+const FW = 640;              // card-face texture size (GPU-friendly)
+const FH = 900;
+const LW = 720;              // logical layout units the faces are drawn in
+const LH = 1013;
 const CH = (CW * FH) / FW;
 const FACE_Z = 0.0068;       // face planes sit just above the bevelled body
 const LIFT = 0.86;           // hologram height above the card centre (camera-up)
@@ -30,6 +43,26 @@ const DX = 0.42;             // lateral offset of each neighbour step
 const DZ = 0.22;             // depth falloff of each neighbour step
 const ANG = 0.52;            // yaw of each neighbour step (rad)
 const SIDE_SCALE = 0.16;     // scale lost per neighbour step
+
+// Tracking filter (card widths / seconds). Screen-plane x/y stay responsive;
+// depth is smoothed harder because it drives both height and perspective size.
+const TRACK_XY = { min: 1.4, beta: 2.2 };
+const TRACK_Z = { min: 0.6, beta: 0.8 };
+const TRACK_MAX_SPEED = 12;  // card widths / s — clamps single-frame pose spikes
+const TRACK_SNAP_JUMP = 1.5; // card widths in one frame → treat as a jump, snap
+
+// Motion feel
+const INTRO_TIME = 1.15;     // first-reveal rise duration (s)
+const APPEAR_TIME = 0.32;    // soft (re)appear duration (s)
+const POS_OMEGA = 15;        // snap spring stiffness
+const POS_DRAG_OMEGA = 26;   // follow spring stiffness while dragging
+const POS_ZETA = 1.0;        // critically damped
+const FLIP_OMEGA = 13;
+const FLIP_ZETA = 0.86;      // just a hint of settle bounce
+const DRAG_START_PX = 8;
+const FLICK_WINDOW = 0.11;   // seconds of release velocity added to a long drag
+const FLICK_VMAX = 2200;     // px/s cap on flick speed
+const FLICK_MIN = 2.2;       // cards / s — above this a release counts as a flick
 
 const SANS = '"Segoe UI", system-ui, -apple-system, sans-serif';
 const SERIF = 'Georgia, "Times New Roman", serif';
@@ -67,6 +100,54 @@ const CARDS = [
   },
 ];
 
+// ── Small math helpers ──────────────────────────────────────────────────────
+
+const easeInOutCubic = (t) => {
+  t = clamp01(t);
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+};
+
+/**
+ * One-euro low-pass filter (scalar). Smooths hard when the input is nearly
+ * still and opens up as it moves faster — removes tracking jitter without
+ * adding visible lag to deliberate phone movement.
+ */
+function createOneEuro(minCutoff, beta, dCutoff = 1) {
+  let xPrev = 0, dxPrev = 0, y = 0;
+  return {
+    reset(v) {
+      xPrev = v; dxPrev = 0; y = v;
+    },
+    filter(v, dt) {
+      if (!(dt > 0)) return y;
+      const aD = 1 / (1 + (1 / (2 * Math.PI * dCutoff)) / dt);
+      const dx = (v - xPrev) / dt;
+      dxPrev += aD * (dx - dxPrev);
+      const cutoff = minCutoff + beta * Math.abs(dxPrev);
+      const a = 1 / (1 + (1 / (2 * Math.PI * cutoff)) / dt);
+      y += a * (v - y);
+      xPrev = v;
+      return y;
+    },
+  };
+}
+
+/**
+ * Semi-implicit spring step on { v, vel } toward `target`.
+ * Sub-stepped so large frames (or 30 Hz camera updates on a 120 Hz screen)
+ * stay stable and land in the same place.
+ */
+function springTo(s, target, omega, zeta, dt) {
+  if (!(dt > 0)) return;
+  const steps = Math.min(8, Math.max(1, Math.ceil(dt * omega * 2)));
+  const h = dt / steps;
+  for (let i = 0; i < steps; i++) {
+    const acc = omega * omega * (target - s.v) - 2 * zeta * omega * s.vel;
+    s.vel += acc * h;
+    s.v += s.vel * h;
+  }
+}
+
 // ── Card painting ───────────────────────────────────────────────────────────
 
 function fitFont(ctx, lines, weight, family, startSize, maxWidth, minSize = 18) {
@@ -90,6 +171,14 @@ function fitSpaced(ctx, text, weight, family, startSize, spacing, maxWidth, minS
   }
   ctx.font = `${weight} ${size}px ${family}`;
   return size;
+}
+
+// Faces are drawn in 720×1013 logical units, then mapped onto the smaller FW×FH
+// canvas so the texture stays crisp on phones without wasting GPU memory.
+function faceContext(canvas) {
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(FW / LW, 0, 0, FH / LH, 0, 0);
+  return ctx;
 }
 
 function paintBase(ctx, W, H, R) {
@@ -131,8 +220,8 @@ function paintBase(ctx, W, H, R) {
 }
 
 function drawFront(canvas, c) {
-  const W = FW, H = FH, R = 62;
-  const ctx = canvas.getContext('2d');
+  const W = LW, H = LH, R = 62;
+  const ctx = faceContext(canvas);
   paintBase(ctx, W, H, R);
 
   const M = 58, RIGHT = W - M, MAXW = W - M * 2;
@@ -209,8 +298,8 @@ function drawFront(canvas, c) {
 }
 
 function drawBack(canvas, c) {
-  const W = FW, H = FH, R = 62;
-  const ctx = canvas.getContext('2d');
+  const W = LW, H = LH, R = 62;
+  const ctx = faceContext(canvas);
   paintBase(ctx, W, H, R);
 
   const M = 58, RIGHT = W - M, MAXW = W - M * 2, cx = W / 2;
@@ -320,8 +409,6 @@ function drawSweep() {
 export function createCardDeckDesign(parentGroup, options = {}) {
   const renderer = options.renderer || null;
   const camera = options.camera || null;
-  const env = getStudioEnv(renderer);
-  const envKeep = env ? [env] : [];
 
   // Swiping must never scroll the page or trigger the browser's edge/back
   // gesture while the deck is on screen. The canvas container ignores pointer
@@ -360,19 +447,21 @@ export function createCardDeckDesign(parentGroup, options = {}) {
   const deck = new THREE.Group();
   root.add(deck);
 
-  // Shared card body material + geometry
+  // Shared card body material + geometry. Only the thin rim/edge of the body
+  // is ever visible around the face texture, so a plain dark basic material
+  // gives the same look as the old clearcoat/env-map shader at a fraction of
+  // the GPU cost — this matters for steady frame pacing on phones.
   const bodyGeo = new THREE.ExtrudeGeometry(roundedRectShape(CW, CH, 0.038), {
     depth: 0.008, bevelEnabled: true, bevelThickness: 0.002, bevelSize: 0.002,
     bevelSegments: 2, curveSegments: 10,
   });
   bodyGeo.translate(0, 0, -0.004);
-  const bodyMat = new THREE.MeshPhysicalMaterial({
-    color: 0x14161c, metalness: 0.7, roughness: 0.3, envMap: env, envMapIntensity: 0.95,
-    clearcoat: 0.6, clearcoatRoughness: 0.22,
-  });
+  const bodyMat = new THREE.MeshBasicMaterial({ color: 0x14161c });
 
   const faceGeo = new THREE.PlaneGeometry(CW - 0.024, CH - 0.024);
   const hitGeo = new THREE.PlaneGeometry(CW + 0.04, CH + 0.04);
+  // Raycasting ignores `visible`, so the tap planes never need to be drawn.
+  const hitMat = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
 
   const sweepTex = canvasTexture(drawSweep());
   sweepTex.wrapS = THREE.RepeatWrapping;
@@ -381,11 +470,12 @@ export function createCardDeckDesign(parentGroup, options = {}) {
     blending: THREE.AdditiveBlending, depthWrite: false,
   });
 
+  const texturesToWarm = [rippleTex, sweepTex];
   const holders = [];
   const flippers = [];
   const hitTargets = [];
   const flipTarget = new Array(COUNT).fill(0);
-  const flipCur = new Array(COUNT).fill(0);
+  const flips = Array.from({ length: COUNT }, () => ({ v: 0, vel: 0 }));
 
   CARDS.forEach((card, i) => {
     const holder = new THREE.Group();
@@ -405,8 +495,14 @@ export function createCardDeckDesign(parentGroup, options = {}) {
     drawFront(frontCanvas, card);
     drawBack(backCanvas, card);
 
+    const frontTex = canvasTexture(frontCanvas);
+    const backTex = canvasTexture(backCanvas);
+    texturesToWarm.push(frontTex, backTex);
+
+    // Alpha-tested (not alpha-blended) faces: opaque render path, no sorting
+    // or blending cost, and the dark body sits behind the rounded corners.
     const frontMat = new THREE.MeshBasicMaterial({
-      map: canvasTexture(frontCanvas), transparent: true, depthWrite: true, side: THREE.FrontSide,
+      map: frontTex, alphaTest: 0.5, depthWrite: true, side: THREE.FrontSide,
     });
     const front = new THREE.Mesh(faceGeo, frontMat);
     front.position.z = FACE_Z;
@@ -414,7 +510,7 @@ export function createCardDeckDesign(parentGroup, options = {}) {
     flipper.add(front);
 
     const backMat = new THREE.MeshBasicMaterial({
-      map: canvasTexture(backCanvas), transparent: true, depthWrite: true, side: THREE.FrontSide,
+      map: backTex, alphaTest: 0.5, depthWrite: true, side: THREE.FrontSide,
     });
     const back = new THREE.Mesh(faceGeo, backMat);
     back.position.z = -FACE_Z;
@@ -427,28 +523,32 @@ export function createCardDeckDesign(parentGroup, options = {}) {
     sweepFront.renderOrder = 2;
     flipper.add(sweepFront);
 
-    const sweepBack = new THREE.Mesh(faceGeo, sweepMat);
-    sweepBack.position.z = -FACE_Z - 0.0008;
-    sweepBack.rotation.y = Math.PI;
-    sweepBack.renderOrder = 2;
-    flipper.add(sweepBack);
-
     // Stable invisible tap target (does not flip with the card)
-    const hit = new THREE.Mesh(hitGeo, new THREE.MeshBasicMaterial({
-      transparent: true, opacity: 0, depthWrite: false, colorWrite: false, side: THREE.DoubleSide,
-    }));
+    const hit = new THREE.Mesh(hitGeo, hitMat);
+    hit.visible = false;
     hit.userData.idx = i;
     holder.add(hit);
     hitTargets.push(hit);
   });
 
+  // Warm the GPU with every texture while the loading screen is still up, so
+  // the first reveal (and its intro) never stalls uploading 8 card faces.
+  if (renderer && typeof renderer.initTexture === 'function') {
+    for (const tex of texturesToWarm) {
+      try { renderer.initTexture(tex); } catch (err) { /* non-fatal */ }
+    }
+  }
+
   // ── Stage maths scratch objects ──────────────────────────────────────────
   const _camQ = new THREE.Quaternion();
+  const _camPos = new THREE.Vector3();
   const _stageQ = new THREE.Quaternion();
   const _leanQ = new THREE.Quaternion();
   const _axisX = new THREE.Vector3(1, 0, 0);
+  const _right = new THREE.Vector3();
   const _up = new THREE.Vector3();
   const _toCam = new THREE.Vector3();
+  const _rel = new THREE.Vector3();
   const _cardPos = new THREE.Vector3();
   const _stagePos = new THREE.Vector3();
   const _anchorScale = new THREE.Vector3();
@@ -459,50 +559,103 @@ export function createCardDeckDesign(parentGroup, options = {}) {
   const _stageM = new THREE.Matrix4();
   const _localM = new THREE.Matrix4();
 
+  // Tracking stabilisers
+  const fx = createOneEuro(TRACK_XY.min, TRACK_XY.beta);
+  const fy = createOneEuro(TRACK_XY.min, TRACK_XY.beta);
+  const fz = createOneEuro(TRACK_Z.min, TRACK_Z.beta);
+  let filterSnap = true;
+  let _rawX = 0, _rawY = 0, _rawZ = 0;
+
   // ── State, drag & tap ────────────────────────────────────────────────────
-  // posCur/posTarget are a continuous "front card" index; every card takes a
-  // wrapped offset d ∈ [-2, 2) from the current position and is laid out as a
-  // cover-flow fan: d = 0 front & centre, d = ±1 the two angled neighbours.
+  // posTarget is the continuous "front card" index the user is aiming at;
+  // posSpring follows it with a soft spring. Every card takes a wrapped
+  // offset d ∈ [-2, 2) from posSpring.v and is laid out as a cover-flow fan:
+  // d = 0 front & centre, d = ±1 the two angled neighbours.
+  const posSpring = { v: 0, vel: 0 };
   let active = false;
   let hasShown = false;
   let intro = 0;
+  let appear = 1;
   let posTarget = 0;
-  let posCur = 0;
   let lastFront = 0;
 
   const wrapStep = (d) => ((((d + 2) % COUNT) + COUNT) % COUNT) - 2;
   const frontIndex = () => ((Math.round(posTarget) % COUNT) + COUNT) % COUNT;
 
   let isDragging = false, didDrag = false, activePointer = null;
-  let dragStartX = 0, dragStartPos = 0, dragStepPx = 110;
+  let dragStartX = 0, dragStartPos = 0, dragStepPx = 180;
+  let dragPrevX = 0, dragPrevT = 0, dragVelX = 0, dragLastMoveT = 0;
 
-  const dragStep = () => Math.max(84, Math.min(window.innerWidth * 0.26, 420));
+  // One comfortable thumb swipe ≈ one card. A flick adds a little projected
+  // distance on release; a slow short drag snaps back.
+  const dragStep = () => Math.max(132, Math.min(window.innerWidth * 0.46, 520));
 
   const onDown = (e) => {
-    if (!active || intro < 0.4) return;
+    if (!active || intro < 0.45) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     if (e.isPrimary === false || activePointer !== null) return;
     activePointer = e.pointerId;
     isDragging = true;
     didDrag = false;
-    dragStartX = e.clientX;
+    dragStartX = dragPrevX = e.clientX;
     dragStartPos = posTarget;
     dragStepPx = dragStep();
+    dragPrevT = dragLastMoveT = performance.now();
+    dragVelX = 0;
   };
-  const onMove = (e) => {
-    if (!isDragging || e.pointerId !== activePointer) return;
+
+  const trackMove = (x, tMove) => {
     if (!didDrag) {
-      if (Math.abs(e.clientX - dragStartX) < 8) return;
+      if (Math.abs(x - dragStartX) < DRAG_START_PX) {
+        dragPrevX = x;
+        dragPrevT = tMove;
+        return;
+      }
       didDrag = true;
     }
+    const dtm = Math.max(1, tMove - dragPrevT) / 1000;
+    const v = (x - dragPrevX) / dtm;         // px / s
+    dragVelX = dragVelX * 0.65 + v * 0.35;
+    dragPrevX = x;
+    dragPrevT = tMove;
+    dragLastMoveT = tMove;
     // Drag right → cards slide right and the previous card comes forward.
-    posTarget = dragStartPos - (e.clientX - dragStartX) / dragStepPx;
+    posTarget = dragStartPos - (x - dragStartX) / dragStepPx;
   };
+
+  const onMove = (e) => {
+    if (!isDragging || e.pointerId !== activePointer) return;
+    const now = performance.now();
+    const coalesced = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : null;
+    const evs = coalesced && coalesced.length ? coalesced : [e];
+    for (const ev of evs) {
+      const ts = typeof ev.timeStamp === 'number' && ev.timeStamp > 0 ? ev.timeStamp : now;
+      trackMove(ev.clientX, ts);
+    }
+  };
+
   const onUp = (e) => {
     if (!isDragging || (e.pointerId !== undefined && e.pointerId !== activePointer)) return;
     isDragging = false;
     activePointer = null;
-    if (didDrag) posTarget = Math.round(posTarget);
+    if (!didDrag) return;
+
+    // A quick flick always moves exactly one card in the flick direction (even
+    // if the finger barely travelled); a slow drag follows the finger and
+    // snaps to the nearest card; a long fast drag can carry up to two cards.
+    const paused = performance.now() - dragLastMoveT > 90;
+    const v = paused ? 0 : Math.max(-FLICK_VMAX, Math.min(FLICK_VMAX, dragVelX));
+    const xEnd = typeof e.clientX === 'number' ? e.clientX : dragPrevX;
+    const dragSteps = -(xEnd - dragStartX) / dragStepPx;   // + = next card
+    const flickSteps = -v / dragStepPx;                    // + = flick toward next
+    let delta;
+    if (Math.abs(flickSteps) > FLICK_MIN && Math.abs(dragSteps) < 1.5) {
+      delta = Math.sign(flickSteps);
+    } else {
+      const carry = Math.max(-0.6, Math.min(0.6, flickSteps * FLICK_WINDOW));
+      delta = Math.round(Math.max(-1.99, Math.min(1.99, dragSteps + carry)));
+    }
+    posTarget = Math.round(dragStartPos) + delta;
   };
 
   window.addEventListener('pointerdown', onDown);
@@ -528,17 +681,28 @@ export function createCardDeckDesign(parentGroup, options = {}) {
       isDragging = false;
       activePointer = null;
       didDrag = false;
+      filterSnap = true;
       if (!hasShown) {
         // First time the card is seen: open the fan from scratch.
         hasShown = true;
         intro = 0;
+        appear = 0;
         posTarget = 0;
-        posCur = 0;
+        posSpring.v = 0;
+        posSpring.vel = 0;
         lastFront = 0;
-        for (let i = 0; i < COUNT; i++) { flipTarget[i] = 0; flipCur[i] = 0; }
+        for (let i = 0; i < COUNT; i++) {
+          flipTarget[i] = 0;
+          flips[i].v = 0;
+          flips[i].vel = 0;
+        }
       } else {
-        // Re-found after a brief tracking drop: resume where the user was.
+        // Re-found after a tracking drop: resume the card, flip and position,
+        // but ease the deck back in instead of popping it in.
         intro = 1;
+        appear = 0;
+        posSpring.vel = 0;
+        for (let i = 0; i < COUNT; i++) flips[i].vel = 0;
       }
     },
     onLost() {
@@ -547,6 +711,9 @@ export function createCardDeckDesign(parentGroup, options = {}) {
       groundFx.visible = false;
       isDragging = false;
       activePointer = null;
+      didDrag = false;
+      // Never leave the fan resting between two cards if tracking drops mid-drag.
+      if (posTarget !== Math.round(posTarget)) posTarget = Math.round(posTarget);
     },
     onTap(e) {
       if (!active || intro < 0.55) { didDrag = false; return; }
@@ -584,27 +751,60 @@ export function createCardDeckDesign(parentGroup, options = {}) {
     update(t, dt) {
       if (!active) return;
       if (!camera) return;
+      if (dt > 0.1) dt = 0.1;
 
-      if (intro < 1) intro = Math.min(1, intro + dt / 1.05);
-      const e = easeOutCubic(intro);
+      if (intro < 1) intro = Math.min(1, intro + dt / INTRO_TIME);
+      if (appear < 1) appear = Math.min(1, appear + dt / APPEAR_TIME);
+      const e = easeInOutCubic(intro);
+      const appearE = easeOutCubic(appear);
 
       // ── Floating stage ────────────────────────────────────────────────
       // Anchor the hologram above the printed card in the camera's frame:
       // up the screen, a little toward the viewer, always facing the phone.
-      camera.getWorldQuaternion(_camQ);
-      parentGroup.updateWorldMatrix(true, false);
-      _anchorWorld.copy(parentGroup.matrixWorld);
       // MindAR scales the anchor group by the target image width from the
       // .mind file, so the printed card is hundreds of world units wide on a
       // real phone (anchor-local units are card widths, world units are not).
       // Measure that card width from the anchor matrix and express every
-      // stage offset / the stage scale in it — the deck then keeps the same
-      // size and height above the card at any anchor scale (including the
-      // harness's unit scale).
+      // stage offset / the stage scale in it.
+      camera.getWorldQuaternion(_camQ);
+      camera.getWorldPosition(_camPos);
+      parentGroup.updateWorldMatrix(true, false);
+      _anchorWorld.copy(parentGroup.matrixWorld);
       _anchorWorld.decompose(_cardPos, _anchorQuat, _anchorScale);
       const cardW = Math.max(Math.abs(_anchorScale.x), Math.abs(_anchorScale.y), 1e-6);
+
+      _right.set(1, 0, 0).applyQuaternion(_camQ);
       _up.set(0, 1, 0).applyQuaternion(_camQ);
       _toCam.set(0, 0, 1).applyQuaternion(_camQ);
+      _rel.subVectors(_cardPos, _camPos);
+      const rawX = _rel.dot(_right) / cardW;
+      const rawY = _rel.dot(_up) / cardW;
+      const rawZ = _rel.dot(_toCam) / cardW;
+
+      // Glitch guard: one bad tracked frame can't drag the deck along; a jump
+      // too large to be real motion is treated as a fresh lock and snapped.
+      let snap = filterSnap;
+      if (!snap) {
+        const jx = rawX - _rawX, jy = rawY - _rawY, jz = rawZ - _rawZ;
+        if (jx * jx + jy * jy + jz * jz > TRACK_SNAP_JUMP * TRACK_SNAP_JUMP) snap = true;
+      }
+      const maxStep = TRACK_MAX_SPEED * dt;
+      const tx = snap ? rawX : _rawX + clamp01((rawX - _rawX) / (2 * maxStep) + 0.5) * 2 * maxStep - maxStep;
+      const ty = snap ? rawY : _rawY + clamp01((rawY - _rawY) / (2 * maxStep) + 0.5) * 2 * maxStep - maxStep;
+      const tz = snap ? rawZ : _rawZ + clamp01((rawZ - _rawZ) / (2 * maxStep) + 0.5) * 2 * maxStep - maxStep;
+      _rawX = tx; _rawY = ty; _rawZ = tz;
+      if (snap) {
+        fx.reset(tx); fy.reset(ty); fz.reset(tz);
+        filterSnap = false;
+      }
+      const sx = fx.filter(tx, dt) * cardW;
+      const sy = fy.filter(ty, dt) * cardW;
+      const sz = fz.filter(tz, dt) * cardW;
+      _cardPos.copy(_camPos)
+        .addScaledVector(_right, sx)
+        .addScaledVector(_up, sy)
+        .addScaledVector(_toCam, sz);
+
       _stagePos.copy(_cardPos)
         .addScaledVector(_up, LIFT * cardW * e)
         .addScaledVector(_toCam, PUSH * cardW * e);
@@ -619,20 +819,29 @@ export function createCardDeckDesign(parentGroup, options = {}) {
       for (let i = 0; i < ripples.length; i++) {
         const m = ripples[i];
         const p = (rpBase + i * 0.5) % 1;
-        const s = 0.42 + 0.58 * p;
-        m.scale.set(s, s, 1);
-        m.material.opacity = 0.26 * Math.sin(Math.PI * p) * e;
+        const rs = 0.42 + 0.58 * p;
+        m.scale.set(rs, rs, 1);
+        m.material.opacity = 0.26 * Math.sin(Math.PI * p) * e * appearE;
       }
 
       // ── Deck motion ───────────────────────────────────────────────────
-      posCur = damp(posCur, posTarget, 11, dt);
+      const dragging = isDragging && didDrag;
+      springTo(posSpring, posTarget, dragging ? POS_DRAG_OMEGA : POS_OMEGA, POS_ZETA, dt);
+      const posCur = posSpring.v;
       // Opening: the fan starts folded in and spreads to full width.
-      const spread = 0.50 + 0.50 * e;
+      const spread = 0.5 + 0.5 * e;
+      const lag = Math.max(-0.6, Math.min(0.6, posTarget - posCur));
+      const appearDip = 1 - appearE;
 
-      deck.position.set(0, Math.sin(t * 0.8) * 0.014 * e, 0);
-      deck.rotation.x = Math.sin(t * 0.55) * 0.024 * e;
-      deck.rotation.y = Math.sin(t * 0.47) * 0.032 * e;
-      deck.rotation.z = Math.sin(t * 0.4) * 0.012 * e;
+      deck.position.set(
+        0,
+        Math.sin(t * 0.8) * 0.012 * e - appearDip * 0.08,
+        Math.min(0.06, Math.abs(lag)) * 0.04
+      );
+      deck.rotation.x = Math.sin(t * 0.55) * 0.022 * e;
+      deck.rotation.y = Math.sin(t * 0.47) * 0.03 * e + lag * 0.16;
+      deck.rotation.z = Math.sin(t * 0.4) * 0.011 * e;
+      deck.scale.setScalar(0.9 + 0.1 * appearE);
 
       const front = frontIndex();
       if (front !== lastFront) {
@@ -652,21 +861,22 @@ export function createCardDeckDesign(parentGroup, options = {}) {
         if (!holder.visible) continue;
 
         // Cards rise out of the card one after another on first reveal.
-        const rise = easeOutCubic(clamp01((intro - (0.08 + ad * 0.10)) / 0.74));
+        const rise = easeInOutCubic(clamp01((intro - (0.06 + ad * 0.08)) / 0.74));
         const dAnim = d * spread;
         const a = Math.abs(dAnim);
 
         holder.position.set(
           dAnim * DX,
-          Math.sin(t * 1.05 + i * 1.4) * 0.012 - (1 - rise) * 0.34,
+          Math.sin(t * 1.05 + i * 1.4) * 0.012 - (1 - rise) * 0.36,
           -a * DZ
         );
         holder.rotation.y = -dAnim * ANG;
         holder.scale.setScalar((1 - SIDE_SCALE * a) * fade * (0.86 + 0.14 * rise));
 
-        flipCur[i] = damp(flipCur[i], flipTarget[i], 5.2, dt);
-        flippers[i].rotation.y = flipCur[i] * Math.PI;
-        flippers[i].position.z = Math.sin(flipCur[i] * Math.PI) * 0.06;
+        springTo(flips[i], flipTarget[i], FLIP_OMEGA, FLIP_ZETA, dt);
+        const fv = flips[i].v;
+        flippers[i].rotation.y = fv * Math.PI;
+        flippers[i].position.z = Math.max(0, Math.sin(clamp01(fv) * Math.PI)) * 0.06;
       }
 
       sweepTex.offset.x = -((t * 0.07) % 1);
@@ -680,8 +890,8 @@ export function createCardDeckDesign(parentGroup, options = {}) {
       if (bodyEl) bodyEl.style.touchAction = prevBodyTouchAction;
       parentGroup.remove(root);
       parentGroup.remove(groundFx);
-      disposeTree(root, envKeep);
-      disposeTree(groundFx, envKeep);
+      disposeTree(root);
+      disposeTree(groundFx);
     },
   };
 }
