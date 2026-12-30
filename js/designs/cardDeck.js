@@ -14,10 +14,16 @@
  *    velocity, so swipes, snaps and flips settle softly.
  *  - The body material is a plain dark basic material and all card textures
  *    are uploaded at init, so the first reveal doesn't hitch on phones.
+ *
+ * Intro: when the card is found, the colourful KIVAS logo builds itself
+ * layer by layer above the card (indigo K → blue ribbon → KIVAS letters →
+ * glow). Tapping the logo opens the card deck; the logo then shrinks to a
+ * small badge pinned above the fan and stays there as branding. Tapping
+ * outside the logo nudges it.
  */
 import * as THREE from 'three';
 import {
-  canvasTexture, makeCanvas,
+  canvasTexture, makeCanvas, makeRadialCanvas, loadImage,
   roundRectPath, roundedRectShape, drawSpacedText,
   easeOutCubic, smoothstep, clamp01, disposeTree,
 } from './premiumKit.js?v=1';
@@ -63,6 +69,18 @@ const DRAG_START_PX = 8;
 const FLICK_WINDOW = 0.11;   // seconds of release velocity added to a long drag
 const FLICK_VMAX = 2200;     // px/s cap on flick speed
 const FLICK_MIN = 2.2;       // cards / s — above this a release counts as a flick
+
+// Logo stage (stage-local units = card widths, same as LIFT / DX ...)
+const LOGO_W = 0.62;             // big logo width while forming / inviting a tap
+const LOGO_H = LOGO_W * (762 / 720);  // layer crop aspect (see LOGO_TW / LOGO_TH)
+const LOGO_Y = -LIFT + CH / 2 + 0.07 + LOGO_H / 2;  // clear above the card top edge
+const LOGO_RISE = 0.24;          // starts this much lower and floats up
+const LOGO_FORM_TIME = 2.0;      // layer-by-layer assembly duration (s)
+const LOGO_TAP_READY = 0.5;      // tappable from 1.0 s (K + ribbon mostly formed)
+const LOGO_OPEN_TIME = 0.62;     // fly-to-badge + deck fan-open duration (s)
+const NUDGE_TIME = 0.42;         // "tap outside" pulse decay (s)
+const BADGE_SIZE = 0.13;         // width of the resting brand badge
+const BADGE_Y = CH / 2 + 0.105;  // floats just clear of the open fan's top edge
 
 const SANS = '"Segoe UI", system-ui, -apple-system, sans-serif';
 const SERIF = 'Georgia, "Times New Roman", serif';
@@ -147,6 +165,152 @@ function springTo(s, target, omega, zeta, dt) {
     s.v += s.vel * h;
   }
 }
+
+// ── KIVAS logo layers ───────────────────────────────────────────────────────
+// The artwork is the full-colour KIVAS logo on a white disc. At load time
+// every pixel is matched against the three brand inks (blue, indigo, muted
+// indigo) so the white disc and its anti-aliased fringe drop out cleanly,
+// leaving three transparent layers that can be revealed one after another:
+// mark (indigo K + half-disc), blue ribbon, and the KIVAS letters.
+const LOGO_URL = new URL('../../assets/kivas-logo.png', import.meta.url).href;
+const LOGO_TW = 720;
+const LOGO_TH = Math.round((LOGO_TW * 1562) / 1475);  // crop aspect → 762
+const LOGO_ASPECT = LOGO_TH / LOGO_TW;
+const LOGO_CROP = {
+  x: 388 / 2225, y: 305 / 2225, w: 1475 / 2225, h: 1562 / 2225,
+  cut: (1698 - 305) / 1562,    // rows below this fraction are the KIVAS letters
+};
+const LOGO_INKS = [
+  { rgb: [21, 92, 242], layer: 'ribbon', letters: true },   // brand blue
+  { rgb: [29, 0, 155], layer: 'mark', letters: true },      // deep indigo
+  { rgb: [45, 46, 139], layer: 'mark', letters: false },    // muted indigo half-disc
+];
+
+function buildKivasLayers(img) {
+  const TW = LOGO_TW, TH = LOGO_TH;
+  const iw = img.naturalWidth || img.width;
+  const ih = img.naturalHeight || img.height;
+  const tmp = makeCanvas(TW, TH);
+  const ctx = tmp.getContext('2d', { willReadFrequently: true });
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(
+    img,
+    LOGO_CROP.x * iw, LOGO_CROP.y * ih, LOGO_CROP.w * iw, LOGO_CROP.h * ih,
+    0, 0, TW, TH,
+  );
+  const src = ctx.getImageData(0, 0, TW, TH).data;
+
+  const out = {
+    mark: new Uint8ClampedArray(TW * TH * 4),
+    ribbon: new Uint8ClampedArray(TW * TH * 4),
+    letters: new Uint8ClampedArray(TW * TH * 4),
+  };
+  // Each ink defines a line from pure ink (t = 0) to white (t = 1); every
+  // anti-aliased edge pixel sits on that line, so t gives its coverage.
+  const inks = LOGO_INKS.map((ink) => {
+    const d = [255 - ink.rgb[0], 255 - ink.rgb[1], 255 - ink.rgb[2]];
+    return { rgb: ink.rgb, layer: ink.layer, letters: ink.letters, d, denom: d[0] * d[0] + d[1] * d[1] + d[2] * d[2] };
+  });
+
+  for (let y = 0; y < TH; y++) {
+    const inLetters = (y + 0.5) / TH > LOGO_CROP.cut;
+    for (let x = 0; x < TW; x++) {
+      const k = (y * TW + x) * 4;
+      const a = src[k + 3];
+      if (a < 8) continue;
+      const r = src[k], g = src[k + 1], b = src[k + 2];
+      let bestErr = 1e9, bestCov = 0, best = -1;
+      for (let i = 0; i < inks.length; i++) {
+        const ink = inks[i];
+        // t = 0 on the pure ink, 1 on white.
+        const t = ((r - ink.rgb[0]) * ink.d[0] + (g - ink.rgb[1]) * ink.d[1] + (b - ink.rgb[2]) * ink.d[2]) / ink.denom;
+        const tc = t < 0 ? 0 : t > 1 ? 1 : t;
+        const er = r - (ink.rgb[0] + tc * ink.d[0]);
+        const eg = g - (ink.rgb[1] + tc * ink.d[1]);
+        const eb = b - (ink.rgb[2] + tc * ink.d[2]);
+        const err = er * er + eg * eg + eb * eb;
+        if (err < bestErr) {
+          bestErr = err;
+          best = i;
+          bestCov = (1 - tc) * (a / 255);
+        }
+      }
+      // err < 60 (in RGB distance) and coverage > 0.035: rejects the white
+      // disc, shadows and stray fringes; keeps smooth anti-aliased edges.
+      if (best < 0 || bestCov <= 0.035 || bestErr >= 3600) continue;
+      const ink = inks[best];
+      const layer = inLetters ? (ink.letters ? 'letters' : null) : ink.layer;
+      if (!layer) continue;
+      const dst = out[layer];
+      dst[k] = ink.rgb[0];
+      dst[k + 1] = ink.rgb[1];
+      dst[k + 2] = ink.rgb[2];
+      dst[k + 3] = Math.round(Math.min(1, bestCov) * 255);
+    }
+  }
+
+  const layers = {};
+  for (const key of Object.keys(out)) {
+    const c = makeCanvas(TW, TH);
+    const cctx = c.getContext('2d');
+    const id = cctx.createImageData(TW, TH);
+    id.data.set(out[key]);
+    cctx.putImageData(id, 0, 0);
+    layers[key] = c;
+  }
+  return layers;
+}
+
+// Loaded once per page (module scope). If the asset is missing the deck
+// simply falls back to opening straight away, as it did before.
+let KIVAS_LAYERS = null;
+try {
+  const kivasImg = await loadImage(LOGO_URL);
+  if (kivasImg) KIVAS_LAYERS = buildKivasLayers(kivasImg);
+} catch (err) {
+  console.warn('KIVAS logo layers unavailable — card deck opens directly.', err);
+  KIVAS_LAYERS = null;
+}
+
+const LOGO_VERT = /* glsl */`
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+  }
+`;
+
+// One logo layer with a soft directional wipe and a cool glint on the edge.
+const LOGO_FRAG = /* glsl */`
+  uniform sampler2D uMap;
+  uniform float uReveal;
+  uniform float uDir;
+  uniform float uSoft;
+  uniform float uGlint;
+  uniform float uOpacity;
+  uniform vec3 uTint;
+  uniform vec3 uAdd;
+  varying vec2 vUv;
+
+  void main() {
+    vec4 tex = texture2D(uMap, vUv);
+    if (tex.a < 0.004) discard;
+
+    // Wipe: K assembles bottom → top, ribbon and letters sweep left → right.
+    float coord = mix(vUv.y, vUv.x, uDir);
+    float edge = uReveal * (1.0 + uSoft) - uSoft;
+    float mask = 1.0 - smoothstep(edge - 0.002, edge + uSoft, coord);
+    if (mask < 0.003) discard;
+
+    vec3 col = tex.rgb * uTint + uAdd;
+    // Cool highlight travelling with the leading edge while it forms.
+    float b = (coord - edge) / (uSoft * 0.55 + 0.02);
+    col += vec3(0.45, 0.68, 1.0) * exp(-b * b) * uGlint;
+
+    gl_FragColor = vec4(col, tex.a * mask * uOpacity);
+  }
+`;
 
 // ── Card painting ───────────────────────────────────────────────────────────
 
@@ -371,16 +535,20 @@ function drawBack(canvas, c) {
   ctx.restore();
 }
 
-function drawRipple() {
+// Gold ripples for the card deck; cool blue ones while the KIVAS logo is up.
+function drawRipple(tint) {
   const S = 512;
+  const blue = tint === 'blue';
+  const ring = blue ? 'rgba(86,140,255,' : GOLD;
+  const core = blue ? 'rgba(196,220,255,' : 'rgba(255,238,204,';
   const c = makeCanvas(S, S);
   const ctx = c.getContext('2d');
   const g = ctx.createRadialGradient(S / 2, S / 2, S * 0.28, S / 2, S / 2, S * 0.5);
-  g.addColorStop(0.0, GOLD + '0)');
-  g.addColorStop(0.56, GOLD + '0)');
-  g.addColorStop(0.72, GOLD + '0.85)');
-  g.addColorStop(0.86, 'rgba(255,238,204,0.28)');
-  g.addColorStop(1.0, GOLD + '0)');
+  g.addColorStop(0.0, ring + '0)');
+  g.addColorStop(0.56, ring + '0)');
+  g.addColorStop(0.72, ring + (blue ? '0.9)' : '0.85)'));
+  g.addColorStop(0.86, core + '0.28)');
+  g.addColorStop(1.0, ring + '0)');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, S, S);
   return c;
@@ -430,15 +598,23 @@ export function createCardDeckDesign(parentGroup, options = {}) {
   groundFx.position.z = 0.003;
   groundFx.visible = false;
   parentGroup.add(groundFx);
-  const rippleTex = canvasTexture(drawRipple());
-  const ripples = [0, 0.5].map((phase) => {
+  const rippleTexGold = canvasTexture(drawRipple('gold'));
+  const rippleTexBlue = canvasTexture(drawRipple('blue'));
+  // Two gold ripples (card deck) + two blue ones (KIVAS logo) that cross-fade
+  // when the logo opens the deck; only the active colour pair is drawn.
+  const ripples = [
+    { phase: 0, blue: false }, { phase: 0.5, blue: false },
+    { phase: 0, blue: true }, { phase: 0.5, blue: true },
+  ].map(({ phase, blue }) => {
     const mat = new THREE.MeshBasicMaterial({
-      map: rippleTex, transparent: true, opacity: 0, depthWrite: false,
-      blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+      map: blue ? rippleTexBlue : rippleTexGold, transparent: true, opacity: 0,
+      depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
     });
     const mesh = new THREE.Mesh(new THREE.PlaneGeometry(0.6, 0.6), mat);
     mesh.renderOrder = 0;
     mesh.userData.phase = phase;
+    mesh.userData.blue = blue;
+    mesh.visible = false;
     groundFx.add(mesh);
     return mesh;
   });
@@ -470,7 +646,7 @@ export function createCardDeckDesign(parentGroup, options = {}) {
     blending: THREE.AdditiveBlending, depthWrite: false,
   });
 
-  const texturesToWarm = [rippleTex, sweepTex];
+  const texturesToWarm = [rippleTexGold, rippleTexBlue, sweepTex];
   const holders = [];
   const flippers = [];
   const hitTargets = [];
@@ -531,6 +707,82 @@ export function createCardDeckDesign(parentGroup, options = {}) {
     hitTargets.push(hit);
   });
 
+  // ── KIVAS logo (forms above the card, then pins as a badge) ──────────────
+  let logoGroup = null, logoGlowMat = null, logoHit = null;
+  const logoMats = [];
+  const logoTextures = [];
+  if (KIVAS_LAYERS) {
+    logoGroup = new THREE.Group();
+    logoGroup.visible = false;
+    root.add(logoGroup);
+
+    const glowTex = canvasTexture(makeRadialCanvas(256, [
+      [0.0, 'rgba(130,178,255,0.60)'],
+      [0.26, 'rgba(74,126,255,0.36)'],
+      [0.52, 'rgba(40,80,240,0.13)'],
+      [0.78, 'rgba(24,48,200,0.03)'],
+      [1.0, 'rgba(0,0,0,0)'],
+    ]));
+    logoTextures.push(glowTex);
+    logoGlowMat = new THREE.MeshBasicMaterial({
+      map: glowTex, transparent: true, opacity: 0, depthWrite: false, depthTest: false,
+      blending: THREE.AdditiveBlending, side: THREE.DoubleSide, toneMapped: false,
+    });
+    const glowMesh = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 2.6), logoGlowMat);
+    glowMesh.position.z = -0.08;
+    glowMesh.renderOrder = 5;
+    logoGroup.add(glowMesh);
+
+    const layerGeo = new THREE.PlaneGeometry(1, LOGO_ASPECT);
+    // Assembly order and wipe direction: K (bottom → top), blue ribbon and
+    // KIVAS letters (left → right). Colours are lifted so the deep brand
+    // inks stay vivid over the dark enamel cards and any camera background.
+    const LAYERS = [
+      { key: 'mark', dir: 0, soft: 0.14, start: 0.06, dur: 0.38, order: 6, z: 0,
+        tint: [1.22, 1.27, 1.34], add: [0.035, 0.055, 0.11] },
+      { key: 'ribbon', dir: 1, soft: 0.16, start: 0.26, dur: 0.42, order: 7, z: 0.02,
+        tint: [1.05, 1.10, 1.16], add: [0.0, 0.025, 0.06] },
+      { key: 'letters', dir: 1, soft: 0.12, start: 0.50, dur: 0.34, order: 8, z: 0.04,
+        tint: [1.24, 1.29, 1.36], add: [0.04, 0.06, 0.12] },
+    ];
+    for (const L of LAYERS) {
+      const tex = canvasTexture(KIVAS_LAYERS[L.key], { srgb: false });
+      logoTextures.push(tex);
+      const mat = new THREE.ShaderMaterial({
+        uniforms: {
+          uMap: { value: tex },
+          uReveal: { value: 0 },
+          uDir: { value: L.dir },
+          uSoft: { value: L.soft },
+          uGlint: { value: 0 },
+          uOpacity: { value: 0 },
+          uTint: { value: new THREE.Vector3(L.tint[0], L.tint[1], L.tint[2]) },
+          uAdd: { value: new THREE.Vector3(L.add[0], L.add[1], L.add[2]) },
+        },
+        vertexShader: LOGO_VERT,
+        fragmentShader: LOGO_FRAG,
+        transparent: true,
+        depthTest: false,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        toneMapped: false,
+      });
+      const mesh = new THREE.Mesh(layerGeo, mat);
+      mesh.position.z = L.z;
+      mesh.renderOrder = L.order;
+      logoGroup.add(mesh);
+      logoMats.push({ mat, start: L.start, dur: L.dur });
+    }
+
+    // Invisible tap target over the mark (raycasting ignores visibility).
+    logoHit = new THREE.Mesh(new THREE.PlaneGeometry(1.04, 1.04 * LOGO_ASPECT), hitMat);
+    logoHit.visible = false;
+    logoHit.userData.logo = true;
+    logoGroup.add(logoHit);
+
+    texturesToWarm.push(...logoTextures);
+  }
+
   // Warm the GPU with every texture while the loading screen is still up, so
   // the first reveal (and its intro) never stalls uploading 8 card faces.
   if (renderer && typeof renderer.initTexture === 'function') {
@@ -579,8 +831,26 @@ export function createCardDeckDesign(parentGroup, options = {}) {
   let posTarget = 0;
   let lastFront = 0;
 
+  // Logo intro state: 'logo' → the KIVAS mark is forming / waiting for a tap;
+  // 'cards' → the fan is open and the mark rests as a small badge above it.
+  let phase = 'cards';
+  let logoForm = 1;     // 0 → 1 over LOGO_FORM_TIME (layer wipes + settle pop)
+  let logoTap = 0;      // 0 → 1 over LOGO_OPEN_TIME (big logo → badge)
+  let nudge = 0;        // 1 → 0 pulse after a tap outside / before the logo is ready
+
   const wrapStep = (d) => ((((d + 2) % COUNT) + COUNT) % COUNT) - 2;
   const frontIndex = () => ((Math.round(posTarget) % COUNT) + COUNT) % COUNT;
+
+  const openCards = () => {
+    phase = 'cards';
+    intro = 0;
+    appear = 0;
+    logoTap = 0;
+    nudge = 0;
+    posSpring.vel = 0;
+    posTarget = Math.round(posTarget);
+    for (let i = 0; i < COUNT; i++) flips[i].vel = 0;
+  };
 
   let isDragging = false, didDrag = false, activePointer = null;
   let dragStartX = 0, dragStartPos = 0, dragStepPx = 180;
@@ -683,9 +953,9 @@ export function createCardDeckDesign(parentGroup, options = {}) {
       didDrag = false;
       filterSnap = true;
       if (!hasShown) {
-        // First time the card is seen: open the fan from scratch.
+        // First time the card is seen: form the KIVAS logo above it (or open
+        // the fan from scratch if the logo asset is unavailable).
         hasShown = true;
-        intro = 0;
         appear = 0;
         posTarget = 0;
         posSpring.v = 0;
@@ -696,11 +966,30 @@ export function createCardDeckDesign(parentGroup, options = {}) {
           flips[i].v = 0;
           flips[i].vel = 0;
         }
+        if (KIVAS_LAYERS) {
+          phase = 'logo';
+          logoForm = 0;
+          logoTap = 0;
+          nudge = 0;
+          intro = 0;
+        } else {
+          phase = 'cards';
+          logoForm = 1;
+          logoTap = 1;
+          nudge = 0;
+          intro = 0;
+        }
+      } else if (phase === 'logo') {
+        // Re-found while the logo is still forming / waiting: carry on where
+        // it left off and fade it back in; the cards stay hidden.
+        appear = 0;
+        intro = 0;
       } else {
         // Re-found after a tracking drop: resume the card, flip and position,
         // but ease the deck back in instead of popping it in.
-        intro = 1;
         appear = 0;
+        intro = 1;
+        logoTap = 1;
         posSpring.vel = 0;
         for (let i = 0; i < COUNT; i++) flips[i].vel = 0;
       }
@@ -716,7 +1005,31 @@ export function createCardDeckDesign(parentGroup, options = {}) {
       if (posTarget !== Math.round(posTarget)) posTarget = Math.round(posTarget);
     },
     onTap(e) {
-      if (!active || intro < 0.55) { didDrag = false; return; }
+      if (!active) { didDrag = false; return; }
+
+      // Logo phase: the only interactive element is the KIVAS mark. A tap on
+      // it (once formed enough) opens the card deck; any other tap nudges it.
+      if (phase === 'logo' && logoGroup) {
+        didDrag = false;
+        if (appear < 0.35) return;
+        let hitLogo = false;
+        if (camera && renderer && renderer.domElement && e) {
+          const pt = getXY(e);
+          if (pt && typeof pt.x === 'number' && typeof pt.y === 'number') {
+            root.updateMatrixWorld(true);
+            const rect = renderer.domElement.getBoundingClientRect();
+            ndc.x = ((pt.x - rect.left) / rect.width) * 2 - 1;
+            ndc.y = -((pt.y - rect.top) / rect.height) * 2 + 1;
+            raycaster.setFromCamera(ndc, camera);
+            hitLogo = raycaster.intersectObject(logoHit, false).length > 0;
+          }
+        }
+        if (hitLogo && logoForm >= LOGO_TAP_READY) openCards();
+        else nudge = 1;
+        return;
+      }
+
+      if (intro < 0.55) { didDrag = false; return; }
       if (didDrag) { didDrag = false; return; }
 
       let hitIdx = -1;
@@ -753,10 +1066,19 @@ export function createCardDeckDesign(parentGroup, options = {}) {
       if (!camera) return;
       if (dt > 0.1) dt = 0.1;
 
-      if (intro < 1) intro = Math.min(1, intro + dt / INTRO_TIME);
+      const logoPhase = phase === 'logo' && !!logoGroup;
+      // The logo keeps forming even if it is tapped early, so it never ends
+      // up half-drawn when it lands as the badge.
+      if (logoForm < 1) logoForm = Math.min(1, logoForm + dt / LOGO_FORM_TIME);
+      if (phase === 'cards') {
+        if (intro < 1) intro = Math.min(1, intro + dt / INTRO_TIME);
+        if (logoTap < 1) logoTap = Math.min(1, logoTap + dt / LOGO_OPEN_TIME);
+      }
       if (appear < 1) appear = Math.min(1, appear + dt / APPEAR_TIME);
+      if (nudge > 0) nudge = Math.max(0, nudge - dt / NUDGE_TIME);
       const e = easeInOutCubic(intro);
       const appearE = easeOutCubic(appear);
+      const nudgePulse = nudge > 0 ? Math.sin(Math.PI * nudge) : 0;
 
       // ── Floating stage ────────────────────────────────────────────────
       // Anchor the hologram above the printed card in the camera's frame:
@@ -805,81 +1127,137 @@ export function createCardDeckDesign(parentGroup, options = {}) {
         .addScaledVector(_up, sy)
         .addScaledVector(_toCam, sz);
 
+      // The stage height is fixed (not tied to the deck intro) so the logo
+      // does not jump when the cards take over from it.
       _stagePos.copy(_cardPos)
-        .addScaledVector(_up, LIFT * cardW * e)
-        .addScaledVector(_toCam, PUSH * cardW * e);
+        .addScaledVector(_up, LIFT * cardW)
+        .addScaledVector(_toCam, PUSH * cardW);
       _leanQ.setFromAxisAngle(_axisX, -LEAN);
       _stageQ.copy(_camQ).multiply(_leanQ);
       _stageM.compose(_stagePos, _stageQ, _stageScale.setScalar(cardW));
       _localM.multiplyMatrices(_invAnchor.copy(_anchorWorld).invert(), _stageM);
       _localM.decompose(root.position, root.quaternion, root.scale);
 
-      // Gold ripples spreading across the printed card.
+      // Ripples spreading across the printed card: cool blue while the KIVAS
+      // logo is up, then cross-fading to the gold ones as the deck opens.
       const rpBase = (t * 0.34) % 1;
+      const ripplePower = logoPhase
+        ? easeOutCubic(clamp01(logoForm / 0.26)) * (1 + 0.55 * nudgePulse)
+        : e;
+      const blueMix = logoPhase ? 1 : 1 - easeInOutCubic(clamp01(logoTap / 0.85));
       for (let i = 0; i < ripples.length; i++) {
         const m = ripples[i];
-        const p = (rpBase + i * 0.5) % 1;
+        const p = (rpBase + m.userData.phase) % 1;
         const rs = 0.42 + 0.58 * p;
+        const mix = m.userData.blue ? blueMix : 1 - blueMix;
+        m.visible = mix > 0.003;
         m.scale.set(rs, rs, 1);
-        m.material.opacity = 0.26 * Math.sin(Math.PI * p) * e * appearE;
+        m.material.opacity = 0.26 * Math.sin(Math.PI * p) * ripplePower * appearE * mix;
       }
 
       // ── Deck motion ───────────────────────────────────────────────────
-      const dragging = isDragging && didDrag;
-      springTo(posSpring, posTarget, dragging ? POS_DRAG_OMEGA : POS_OMEGA, POS_ZETA, dt);
-      const posCur = posSpring.v;
-      // Opening: the fan starts folded in and spreads to full width.
-      const spread = 0.5 + 0.5 * e;
-      const lag = Math.max(-0.6, Math.min(0.6, posTarget - posCur));
-      const appearDip = 1 - appearE;
+      const showDeck = phase === 'cards';
+      deck.visible = showDeck;
+      if (showDeck) {
+        const dragging = isDragging && didDrag;
+        springTo(posSpring, posTarget, dragging ? POS_DRAG_OMEGA : POS_OMEGA, POS_ZETA, dt);
+        const posCur = posSpring.v;
+        // Opening: the fan starts folded in and spreads to full width.
+        const spread = 0.5 + 0.5 * e;
+        const lag = Math.max(-0.6, Math.min(0.6, posTarget - posCur));
+        const appearDip = 1 - appearE;
 
-      deck.position.set(
-        0,
-        Math.sin(t * 0.8) * 0.012 * e - appearDip * 0.08,
-        Math.min(0.06, Math.abs(lag)) * 0.04
-      );
-      deck.rotation.x = Math.sin(t * 0.55) * 0.022 * e;
-      deck.rotation.y = Math.sin(t * 0.47) * 0.03 * e + lag * 0.16;
-      deck.rotation.z = Math.sin(t * 0.4) * 0.011 * e;
-      deck.scale.setScalar(0.9 + 0.1 * appearE);
-
-      const front = frontIndex();
-      if (front !== lastFront) {
-        for (let i = 0; i < COUNT; i++) flipTarget[i] = 0;
-        lastFront = front;
-      }
-
-      for (let i = 0; i < COUNT; i++) {
-        const d = wrapStep(i - posCur);
-        const ad = Math.abs(d);
-        const holder = holders[i];
-
-        // The wrapped-away card melts into the background rather than
-        // flashing past the fan edge.
-        const fade = 1 - smoothstep(1.1, 1.56, ad);
-        holder.visible = fade > 0.004;
-        if (!holder.visible) continue;
-
-        // Cards rise out of the card one after another on first reveal.
-        const rise = easeInOutCubic(clamp01((intro - (0.06 + ad * 0.08)) / 0.74));
-        const dAnim = d * spread;
-        const a = Math.abs(dAnim);
-
-        holder.position.set(
-          dAnim * DX,
-          Math.sin(t * 1.05 + i * 1.4) * 0.012 - (1 - rise) * 0.36,
-          -a * DZ
+        deck.position.set(
+          0,
+          Math.sin(t * 0.8) * 0.012 * e - appearDip * 0.08,
+          Math.min(0.06, Math.abs(lag)) * 0.04
         );
-        holder.rotation.y = -dAnim * ANG;
-        holder.scale.setScalar((1 - SIDE_SCALE * a) * fade * (0.86 + 0.14 * rise));
+        deck.rotation.x = Math.sin(t * 0.55) * 0.022 * e;
+        deck.rotation.y = Math.sin(t * 0.47) * 0.03 * e + lag * 0.16;
+        deck.rotation.z = Math.sin(t * 0.4) * 0.011 * e;
+        deck.scale.setScalar(0.9 + 0.1 * appearE);
 
-        springTo(flips[i], flipTarget[i], FLIP_OMEGA, FLIP_ZETA, dt);
-        const fv = flips[i].v;
-        flippers[i].rotation.y = fv * Math.PI;
-        flippers[i].position.z = Math.max(0, Math.sin(clamp01(fv) * Math.PI)) * 0.06;
+        const front = frontIndex();
+        if (front !== lastFront) {
+          for (let i = 0; i < COUNT; i++) flipTarget[i] = 0;
+          lastFront = front;
+        }
+
+        for (let i = 0; i < COUNT; i++) {
+          const d = wrapStep(i - posCur);
+          const ad = Math.abs(d);
+          const holder = holders[i];
+
+          // The wrapped-away card melts into the background rather than
+          // flashing past the fan edge.
+          const fade = 1 - smoothstep(1.1, 1.56, ad);
+          holder.visible = fade > 0.004;
+          if (!holder.visible) continue;
+
+          // Cards rise out of the card one after another on first reveal.
+          const rise = easeInOutCubic(clamp01((intro - (0.06 + ad * 0.08)) / 0.74));
+          const dAnim = d * spread;
+          const a = Math.abs(dAnim);
+
+          holder.position.set(
+            dAnim * DX,
+            Math.sin(t * 1.05 + i * 1.4) * 0.012 - (1 - rise) * 0.36,
+            -a * DZ
+          );
+          holder.rotation.y = -dAnim * ANG;
+          holder.scale.setScalar((1 - SIDE_SCALE * a) * fade * (0.86 + 0.14 * rise));
+
+          springTo(flips[i], flipTarget[i], FLIP_OMEGA, FLIP_ZETA, dt);
+          const fv = flips[i].v;
+          flippers[i].rotation.y = fv * Math.PI;
+          flippers[i].position.z = Math.max(0, Math.sin(clamp01(fv) * Math.PI)) * 0.06;
+        }
+
+        sweepTex.offset.x = -((t * 0.07) % 1);
       }
 
-      sweepTex.offset.x = -((t * 0.07) % 1);
+      // ── KIVAS logo: forms above the card, then pins as a badge ─────────
+      if (logoGroup) {
+        const logoAlpha = logoPhase ? appearE : 1;
+        logoGroup.visible = logoAlpha > 0.003;
+
+        for (let i = 0; i < logoMats.length; i++) {
+          const L = logoMats[i];
+          const rv = clamp01((logoForm - L.start) / L.dur);
+          L.mat.uniforms.uReveal.value = rv;
+          L.mat.uniforms.uGlint.value = Math.sin(Math.PI * rv) * 0.9;
+          L.mat.uniforms.uOpacity.value = logoAlpha;
+        }
+
+        const breath = Math.sin(t * 1.6);
+        const rise = easeOutCubic(clamp01(logoForm / 0.30));
+        const settle = easeOutCubic(clamp01((logoForm - 0.26) / 0.5));
+        const pop = Math.sin(Math.PI * clamp01((logoForm - 0.76) / 0.24));
+
+        // Big form floating above the card.
+        const bigScale = LOGO_W * (0.86 + 0.14 * rise)
+          * (1 + 0.012 * breath * settle) * (1 + 0.06 * pop + 0.05 * nudgePulse);
+        const bigY = LOGO_Y - LOGO_RISE * (1 - rise) + Math.sin(t * 1.3) * 0.012 * rise;
+        const bigRotX = Math.sin(t * 0.7 + 0.6) * 0.022 * settle + 0.03 * nudgePulse;
+        const bigRotY = Math.sin(t * 0.9) * 0.045 * settle + 0.06 * nudgePulse;
+
+        // Small badge resting just above the open fan.
+        const badgeScale = BADGE_SIZE * (1 + 0.018 * breath);
+        const badgeY = BADGE_Y + Math.sin(t * 1.3) * 0.005;
+
+        const tapT = clamp01(logoTap / 0.9);
+        const toBadge = logoPhase ? 0 : easeInOutCubic(tapT);
+        const launch = Math.sin(Math.PI * tapT);
+        logoGroup.position.set(0, bigY + (badgeY - bigY) * toBadge, 0);
+        logoGroup.scale.setScalar(
+          (bigScale + (badgeScale - bigScale) * toBadge) * (1 + 0.07 * launch)
+        );
+        logoGroup.rotation.set(bigRotX * (1 - toBadge), bigRotY * (1 - toBadge), 0);
+
+        const bigGlow = settle * (0.36 + 0.05 * breath) + 0.40 * pop + 0.16 * nudgePulse;
+        const badgeGlow = 0.38 + 0.05 * breath;
+        logoGlowMat.opacity = (bigGlow + (badgeGlow - bigGlow) * toBadge) * logoAlpha;
+      }
     },
     dispose() {
       window.removeEventListener('pointerdown', onDown);
@@ -892,6 +1270,9 @@ export function createCardDeckDesign(parentGroup, options = {}) {
       parentGroup.remove(groundFx);
       disposeTree(root);
       disposeTree(groundFx);
+      // Logo layer textures live in ShaderMaterial uniforms, so disposeTree
+      // does not see them.
+      for (const tex of logoTextures) tex.dispose();
     },
   };
 }
