@@ -21,6 +21,10 @@
  * shrinks to a small badge pinned above the fan and stays there as
  * branding. Tapping outside the logo nudges it. When the card leaves view
  * (and the scan hint returns), the next scan replays the whole intro.
+ *
+ * Card 01 is the company card: the colourful KIVAS logo on the front and a
+ * "Start a Project" button on the back that opens https://kivastech.com/.
+ * Cards 02–04 are the service cards and are drawn as before.
  */
 import * as THREE from 'three';
 import {
@@ -83,6 +87,12 @@ const NUDGE_TIME = 0.42;         // "tap outside" pulse decay (s)
 const BADGE_SIZE = 0.13;         // width of the resting brand badge
 const BADGE_Y = CH / 2 + 0.105;  // floats just clear of the open fan's top edge
 
+// Card 01 is the company CTA card: KIVAS logo on the front, a "Start a
+// Project" button on the back that opens the website. Button rect is in the
+// logical face units (LW x LH) so the drawing and the 3D tap area match.
+const CTA_URL = 'https://kivastech.com/';
+const CTA_BTN = { x: 100, y: 440, w: 520, h: 132, r: 66 };
+
 const SANS = '"Segoe UI", system-ui, -apple-system, sans-serif';
 const SERIF = 'Georgia, "Times New Roman", serif';
 const IVORY = 'rgba(249,245,238,';
@@ -90,6 +100,9 @@ const GOLD = 'rgba(234,207,152,';
 
 const CARDS = [
   {
+    // Card 01 is the company CTA card (KIVAS logo → "Start a Project" button).
+    // Its service copy is kept as a fallback in case the logo cannot load.
+    cta: true,
     n: '01',
     tag: 'IDENTITY',
     title: ['Brand', 'Identity'],
@@ -263,12 +276,47 @@ function buildKivasLayers(img) {
   return layers;
 }
 
+// Brightened, single-canvas version of the three layers for the card face.
+// Same colour lift as the hologram logo shader, so the deep brand indigo and
+// blue stay vivid on the dark enamel card.
+const KIVAS_FACE_LIFT = {
+  mark: [1.22, 1.27, 1.34, 0.035, 0.055, 0.11],
+  ribbon: [1.05, 1.10, 1.16, 0.0, 0.025, 0.06],
+  letters: [1.24, 1.29, 1.36, 0.04, 0.06, 0.12],
+};
+function buildKivasFace() {
+  const TW = LOGO_TW, TH = LOGO_TH;
+  const c = makeCanvas(TW, TH);
+  const ctx = c.getContext('2d');
+  const out = ctx.createImageData(TW, TH);
+  const data = out.data;
+  for (const key of Object.keys(KIVAS_FACE_LIFT)) {
+    const src = KIVAS_LAYERS[key].getContext('2d').getImageData(0, 0, TW, TH).data;
+    const [tr, tg, tb, ar, ag, ab] = KIVAS_FACE_LIFT[key];
+    const or = ar * 255, og = ag * 255, ob = ab * 255;
+    for (let i = 0; i < src.length; i += 4) {
+      const a = src[i + 3];
+      if (!a) continue;
+      data[i] = Math.min(255, src[i] * tr + or);
+      data[i + 1] = Math.min(255, src[i + 1] * tg + og);
+      data[i + 2] = Math.min(255, src[i + 2] * tb + ob);
+      data[i + 3] = a;
+    }
+  }
+  ctx.putImageData(out, 0, 0);
+  return c;
+}
+
 // Loaded once per page (module scope). If the asset is missing the deck
 // simply falls back to opening straight away, as it did before.
 let KIVAS_LAYERS = null;
+let KIVAS_FACE = null;
 try {
   const kivasImg = await loadImage(LOGO_URL);
-  if (kivasImg) KIVAS_LAYERS = buildKivasLayers(kivasImg);
+  if (kivasImg) {
+    KIVAS_LAYERS = buildKivasLayers(kivasImg);
+    KIVAS_FACE = buildKivasFace();
+  }
 } catch (err) {
   console.warn('KIVAS logo layers unavailable — card deck opens directly.', err);
   KIVAS_LAYERS = null;
@@ -459,6 +507,98 @@ function drawFront(canvas, c) {
   ctx.fillStyle = GOLD + '0.94)';
   ctx.fillText(`${c.n} / 0${COUNT}`, RIGHT, 926);
   ctx.textAlign = 'left';
+  ctx.restore();
+}
+
+// Card 01 front: the clean colourful KIVAS logo alone on the dark enamel.
+function drawLogoFront(canvas) {
+  const W = LW, H = LH, R = 62;
+  const ctx = faceContext(canvas);
+  paintBase(ctx, W, H, R);
+
+  const cx = W / 2, cy = H / 2;
+  ctx.save();
+  roundRectPath(ctx, 0, 0, W, H, R);
+  ctx.clip();
+
+  const glow = ctx.createRadialGradient(cx, cy, 20, cx, cy, 340);
+  glow.addColorStop(0, 'rgba(72, 122, 255, 0.30)');
+  glow.addColorStop(0.45, 'rgba(40, 80, 240, 0.13)');
+  glow.addColorStop(1, 'rgba(20, 40, 200, 0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, W, H);
+
+  const lw = 520, lh = lw * (LOGO_TH / LOGO_TW);
+  ctx.drawImage(KIVAS_FACE, cx - lw / 2, cy - lh / 2, lw, lh);
+  ctx.restore();
+}
+
+// Card 01 back: a single clear call to action on the dark enamel.
+function drawCtaBack(canvas) {
+  const W = LW, H = LH, R = 62;
+  const ctx = faceContext(canvas);
+  paintBase(ctx, W, H, R);
+
+  const B = CTA_BTN;
+  const cx = B.x + B.w / 2, cy = B.y + B.h / 2;
+  ctx.save();
+  roundRectPath(ctx, 0, 0, W, H, R);
+  ctx.clip();
+
+  const glow = ctx.createRadialGradient(cx, cy, 20, cx, cy, 360);
+  glow.addColorStop(0, 'rgba(60, 110, 255, 0.32)');
+  glow.addColorStop(0.5, 'rgba(35, 75, 235, 0.12)');
+  glow.addColorStop(1, 'rgba(20, 40, 200, 0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, W, H);
+
+  // Soft outer glow / drop shadow under the pill.
+  ctx.save();
+  ctx.shadowColor = 'rgba(34, 78, 255, 0.55)';
+  ctx.shadowBlur = 38;
+  ctx.shadowOffsetY = 10;
+  roundRectPath(ctx, B.x, B.y, B.w, B.h, B.r);
+  ctx.fillStyle = '#1a3fe0';
+  ctx.fill();
+  ctx.restore();
+
+  // Button body: indigo → brand blue gradient.
+  const bg = ctx.createLinearGradient(B.x, B.y, B.x + B.w, B.y + B.h);
+  bg.addColorStop(0, '#2a12b8');
+  bg.addColorStop(0.55, '#1b3ff0');
+  bg.addColorStop(1, '#155cf2');
+  roundRectPath(ctx, B.x, B.y, B.w, B.h, B.r);
+  ctx.fillStyle = bg;
+  ctx.fill();
+
+  // Glossy top sheen clipped to the pill.
+  ctx.save();
+  roundRectPath(ctx, B.x, B.y, B.w, B.h, B.r);
+  ctx.clip();
+  const sheen = ctx.createLinearGradient(0, B.y, 0, B.y + B.h * 0.62);
+  sheen.addColorStop(0, 'rgba(255,255,255,0.24)');
+  sheen.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = sheen;
+  ctx.fillRect(B.x, B.y, B.w, B.h * 0.62);
+  ctx.restore();
+
+  // Crisp inner rim.
+  roundRectPath(ctx, B.x + 2.5, B.y + 2.5, B.w - 5, B.h - 5, B.r - 2.5);
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = 'rgba(255,255,255,0.34)';
+  ctx.stroke();
+
+  // Label.
+  const label = 'Start a Project';
+  const size = fitFont(ctx, [label], 700, SANS, 48, B.w - 96);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = `700 ${size}px ${SANS}`;
+  ctx.fillStyle = '#ffffff';
+  ctx.shadowColor = 'rgba(6, 14, 60, 0.45)';
+  ctx.shadowBlur = 10;
+  ctx.shadowOffsetY = 2;
+  ctx.fillText(label, cx, cy + 3);
   ctx.restore();
 }
 
@@ -653,6 +793,7 @@ export function createCardDeckDesign(parentGroup, options = {}) {
   const hitTargets = [];
   const flipTarget = new Array(COUNT).fill(0);
   const flips = Array.from({ length: COUNT }, () => ({ v: 0, vel: 0 }));
+  let ctaHit = null;  // invisible "Start a Project" button tap target on card 01
 
   CARDS.forEach((card, i) => {
     const holder = new THREE.Group();
@@ -669,8 +810,13 @@ export function createCardDeckDesign(parentGroup, options = {}) {
 
     const frontCanvas = makeCanvas(FW, FH);
     const backCanvas = makeCanvas(FW, FH);
-    drawFront(frontCanvas, card);
-    drawBack(backCanvas, card);
+    if (card.cta && KIVAS_FACE) {
+      drawLogoFront(frontCanvas, card);
+      drawCtaBack(backCanvas, card);
+    } else {
+      drawFront(frontCanvas, card);
+      drawBack(backCanvas, card);
+    }
 
     const frontTex = canvasTexture(frontCanvas);
     const backTex = canvasTexture(backCanvas);
@@ -706,6 +852,23 @@ export function createCardDeckDesign(parentGroup, options = {}) {
     hit.userData.idx = i;
     holder.add(hit);
     hitTargets.push(hit);
+
+    // Card 01 back: invisible tap target matching the drawn CTA button. It
+    // lives on the flipper, so it mirrors the back face as the card turns.
+    if (card.cta && KIVAS_FACE) {
+      const faceW = CW - 0.024, faceH = CH - 0.024;
+      const pad = 16;  // logical-unit touch slop around the pill
+      const bw = ((CTA_BTN.w + pad) / LW) * faceW;
+      const bh = ((CTA_BTN.h + pad) / LH) * faceH;
+      const bx = ((CTA_BTN.x + CTA_BTN.w / 2) / LW - 0.5) * faceW;
+      const by = (0.5 - (CTA_BTN.y + CTA_BTN.h / 2) / LH) * faceH;
+      ctaHit = new THREE.Mesh(new THREE.PlaneGeometry(bw, bh), hitMat);
+      ctaHit.position.set(bx, by, -FACE_Z - 0.002);
+      ctaHit.rotation.y = Math.PI;
+      ctaHit.visible = false;
+      ctaHit.userData.cta = true;
+      flipper.add(ctaHit);
+    }
   });
 
   // ── KIVAS logo (forms above the card, then pins as a badge) ──────────────
@@ -1020,6 +1183,7 @@ export function createCardDeckDesign(parentGroup, options = {}) {
       if (didDrag) { didDrag = false; return; }
 
       let hitIdx = -1;
+      let tapped = false;
       if (camera && renderer && renderer.domElement && e) {
         const pt = getXY(e);
         if (pt && typeof pt.x === 'number' && typeof pt.y === 'number') {
@@ -1028,6 +1192,7 @@ export function createCardDeckDesign(parentGroup, options = {}) {
           ndc.x = ((pt.x - rect.left) / rect.width) * 2 - 1;
           ndc.y = -((pt.y - rect.top) / rect.height) * 2 + 1;
           raycaster.setFromCamera(ndc, camera);
+          tapped = true;
           const hits = raycaster.intersectObjects(hitTargets, false);
           // Only cards currently in the fan can be tapped (raycasting ignores
           // visibility, so the wrapped-away fourth card is filtered out here).
@@ -1038,6 +1203,18 @@ export function createCardDeckDesign(parentGroup, options = {}) {
 
       const front = frontIndex();
       const base = Math.round(posTarget);
+
+      // Card 01 back: the "Start a Project" button opens the KIVAS website.
+      // Only live once the back is facing the camera, so tapping the logo side
+      // (or a card that is still flipping) keeps its normal flip behaviour.
+      if (hitIdx === 0 && front === 0 && ctaHit && tapped && flips[0].v > 0.85) {
+        const onButton = raycaster.intersectObject(ctaHit, false).length > 0;
+        if (onButton) {
+          window.location.href = CTA_URL;
+          return;
+        }
+      }
+
       if (hitIdx === front) {
         flipTarget[front] = flipTarget[front] > 0.5 ? 0 : 1;
       } else if (hitIdx >= 0) {
