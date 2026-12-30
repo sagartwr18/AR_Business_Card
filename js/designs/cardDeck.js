@@ -9,17 +9,18 @@
  *    centre (screen x/y lightly, depth harder) so pose jitter doesn't shake
  *    or slide the deck, while deliberate phone moves stay tight.
  *  - Tracking spikes are speed-clamped; jumping to a new place (re-found)
- *    is handled by snapping the filter and easing the deck back in.
+ *    is handled by snapping the filter and replaying the reveal.
  *  - Deck position / flip use lightly damped springs and flicks carry
  *    velocity, so swipes, snaps and flips settle softly.
  *  - The body material is a plain dark basic material and all card textures
  *    are uploaded at init, so the first reveal doesn't hitch on phones.
  *
- * Intro: when the card is found, the colourful KIVAS logo builds itself
- * layer by layer above the card (indigo K → blue ribbon → KIVAS letters →
- * glow). Tapping the logo opens the card deck; the logo then shrinks to a
- * small badge pinned above the fan and stays there as branding. Tapping
- * outside the logo nudges it.
+ * Intro: every time the card is scanned, the colourful KIVAS logo builds
+ * itself layer by layer above the card (indigo K → blue ribbon → KIVAS
+ * letters → glow). Tapping the logo opens the card deck; the logo then
+ * shrinks to a small badge pinned above the fan and stays there as
+ * branding. Tapping outside the logo nudges it. When the card leaves view
+ * (and the scan hint returns), the next scan replays the whole intro.
  */
 import * as THREE from 'three';
 import {
@@ -825,7 +826,6 @@ export function createCardDeckDesign(parentGroup, options = {}) {
   // d = 0 front & centre, d = ±1 the two angled neighbours.
   const posSpring = { v: 0, vel: 0 };
   let active = false;
-  let hasShown = false;
   let intro = 0;
   let appear = 1;
   let posTarget = 0;
@@ -945,6 +945,10 @@ export function createCardDeckDesign(parentGroup, options = {}) {
 
   return {
     onFound() {
+      // Every scan starts fresh: the KIVAS logo forms again above the card
+      // (even if an earlier scan already opened the deck), and tapping it
+      // opens the deck from the first card. Brief tracking hiccups do not
+      // trigger this because MindAR's missTolerance keeps the target found.
       active = true;
       root.visible = true;
       groundFx.visible = true;
@@ -952,46 +956,29 @@ export function createCardDeckDesign(parentGroup, options = {}) {
       activePointer = null;
       didDrag = false;
       filterSnap = true;
-      if (!hasShown) {
-        // First time the card is seen: form the KIVAS logo above it (or open
-        // the fan from scratch if the logo asset is unavailable).
-        hasShown = true;
-        appear = 0;
-        posTarget = 0;
-        posSpring.v = 0;
-        posSpring.vel = 0;
-        lastFront = 0;
-        for (let i = 0; i < COUNT; i++) {
-          flipTarget[i] = 0;
-          flips[i].v = 0;
-          flips[i].vel = 0;
-        }
-        if (KIVAS_LAYERS) {
-          phase = 'logo';
-          logoForm = 0;
-          logoTap = 0;
-          nudge = 0;
-          intro = 0;
-        } else {
-          phase = 'cards';
-          logoForm = 1;
-          logoTap = 1;
-          nudge = 0;
-          intro = 0;
-        }
-      } else if (phase === 'logo') {
-        // Re-found while the logo is still forming / waiting: carry on where
-        // it left off and fade it back in; the cards stay hidden.
-        appear = 0;
+      appear = 0;
+      posTarget = 0;
+      posSpring.v = 0;
+      posSpring.vel = 0;
+      lastFront = 0;
+      for (let i = 0; i < COUNT; i++) {
+        flipTarget[i] = 0;
+        flips[i].v = 0;
+        flips[i].vel = 0;
+      }
+      if (KIVAS_LAYERS) {
+        phase = 'logo';
+        logoForm = 0;
+        logoTap = 0;
+        nudge = 0;
         intro = 0;
       } else {
-        // Re-found after a tracking drop: resume the card, flip and position,
-        // but ease the deck back in instead of popping it in.
-        appear = 0;
-        intro = 1;
+        // Logo asset unavailable: open the fan from scratch, as before.
+        phase = 'cards';
+        logoForm = 1;
         logoTap = 1;
-        posSpring.vel = 0;
-        for (let i = 0; i < COUNT; i++) flips[i].vel = 0;
+        nudge = 0;
+        intro = 0;
       }
     },
     onLost() {
