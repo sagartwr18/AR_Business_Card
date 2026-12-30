@@ -23,8 +23,10 @@
  * (and the scan hint returns), the next scan replays the whole intro.
  *
  * Card 01 is the company card: the colourful KIVAS logo on the front and a
- * "Start a Project" button on the back that opens https://kivastech.com/.
- * Cards 02–04 are the service cards and are drawn as before.
+ * landing-page style back (starry space + blue particle wave, "EXPERIENCE"
+ * heading, rotating Impact / Art / Tech word, subtitle and two pills:
+ * "START A PROJECT" → https://kivastech.com/ and "OUR WORK" → the site's
+ * work section). Cards 02–04 are the service cards and are drawn as before.
  */
 import * as THREE from 'three';
 import {
@@ -87,11 +89,31 @@ const NUDGE_TIME = 0.42;         // "tap outside" pulse decay (s)
 const BADGE_SIZE = 0.13;         // width of the resting brand badge
 const BADGE_Y = CH / 2 + 0.105;  // floats just clear of the open fan's top edge
 
-// Card 01 is the company CTA card: KIVAS logo on the front, a "Start a
-// Project" button on the back that opens the website. Button rect is in the
-// logical face units (LW x LH) so the drawing and the 3D tap area match.
+// Card 01 is the company card: KIVAS logo on the front and a landing-page
+// style back (rotating serif word, particle wave, two pills) adapted from
+// the reference clip. Both buttons open the website in the same tab.
 const CTA_URL = 'https://kivastech.com/';
-const CTA_BTN = { x: 100, y: 440, w: 520, h: 132, r: 66 };
+const CTA_WORK_URL = 'https://kivastech.com/#work';
+// Back layout in logical face units (LW x LH). The pills are shared by the
+// 2D drawing and the 3D tap targets, so visuals and hit areas never drift.
+const CTA_BACK = {
+  radius: 62,
+  words: ['Impact', 'Art', 'Tech'],
+  wordSlot: 2.0,           // seconds each word holds (matches the reference)
+  wordFadeIn: 0.42,
+  wordFadeOut: 0.38,
+  heading: { text: 'EXPERIENCE', cx: 360, cy: 188, maxW: 648, spacing: 3 },
+  word: { cx: 360, cy: 380, maxW: 556, maxSize: 168 },
+  subtitle: ['Designed to upgrade your vision', 'Built to fast-track your success'],
+  subCx: 360,
+  subYs: [548, 594],
+  subSize: 27,
+  wave: { cy: 378, amp1: 26, amp2: 14, amp3: 8, half: 82 },
+};
+const CTA_BTNS = [
+  { x: 52, y: 702, w: 352, h: 98, r: 49, label: 'START A PROJECT', url: CTA_URL, primary: true },
+  { x: 424, y: 702, w: 244, h: 98, r: 49, label: 'OUR WORK', url: CTA_WORK_URL, primary: false },
+];
 
 const SANS = '"Segoe UI", system-ui, -apple-system, sans-serif';
 const SERIF = 'Georgia, "Times New Roman", serif';
@@ -533,73 +555,264 @@ function drawLogoFront(canvas) {
   ctx.restore();
 }
 
-// Card 01 back: a single clear call to action on the dark enamel.
-function drawCtaBack(canvas) {
-  const W = LW, H = LH, R = 62;
-  const ctx = faceContext(canvas);
-  paintBase(ctx, W, H, R);
+// Small deterministic PRNG for the starfield / particle layout so the card
+// looks identical on every scan.
+function makeRng(seed) {
+  let s = seed >>> 0;
+  return () => {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
 
-  const B = CTA_BTN;
-  const cx = B.x + B.w / 2, cy = B.y + B.h / 2;
-  ctx.save();
-  roundRectPath(ctx, 0, 0, W, H, R);
-  ctx.clip();
+const TAU = Math.PI * 2;
 
-  const glow = ctx.createRadialGradient(cx, cy, 20, cx, cy, 360);
-  glow.addColorStop(0, 'rgba(60, 110, 255, 0.32)');
-  glow.addColorStop(0.5, 'rgba(35, 75, 235, 0.12)');
-  glow.addColorStop(1, 'rgba(20, 40, 200, 0)');
-  ctx.fillStyle = glow;
-  ctx.fillRect(0, 0, W, H);
+// Card 01 back, after the reference landing page: dark starry space with a
+// blue particle wave, a bold white "EXPERIENCE" heading, an italic serif word
+// that cycles through Impact / Art / Tech, two grey subtitle lines and two
+// pills (filled "START A PROJECT" + outlined "OUR WORK"). Everything is
+// re-laid out for the portrait card. The static layers are painted once; the
+// wave, twinkling stars and rotating word are drawn per frame (throttled).
+function buildCtaBack() {
+  const W = LW, H = LH, R = CTA_BACK.radius;
+  const rnd = makeRng(0x51a7c0de);
 
-  // Soft outer glow / drop shadow under the pill.
-  ctx.save();
-  ctx.shadowColor = 'rgba(34, 78, 255, 0.55)';
-  ctx.shadowBlur = 38;
-  ctx.shadowOffsetY = 10;
-  roundRectPath(ctx, B.x, B.y, B.w, B.h, B.r);
-  ctx.fillStyle = '#1a3fe0';
-  ctx.fill();
-  ctx.restore();
+  // ── static backdrop: near-black space, blue haze, stars ─────────────────
+  const base = makeCanvas(FW, FH);
+  const bctx = faceContext(base);
+  bctx.save();
+  roundRectPath(bctx, 0, 0, W, H, R);
+  bctx.clip();
 
-  // Button body: indigo → brand blue gradient.
-  const bg = ctx.createLinearGradient(B.x, B.y, B.x + B.w, B.y + B.h);
-  bg.addColorStop(0, '#2a12b8');
-  bg.addColorStop(0.55, '#1b3ff0');
-  bg.addColorStop(1, '#155cf2');
-  roundRectPath(ctx, B.x, B.y, B.w, B.h, B.r);
-  ctx.fillStyle = bg;
-  ctx.fill();
+  const bg = bctx.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, '#05070d');
+  bg.addColorStop(0.42, '#03040a');
+  bg.addColorStop(1, '#020304');
+  bctx.fillStyle = bg;
+  bctx.fillRect(0, 0, W, H);
 
-  // Glossy top sheen clipped to the pill.
-  ctx.save();
-  roundRectPath(ctx, B.x, B.y, B.w, B.h, B.r);
-  ctx.clip();
-  const sheen = ctx.createLinearGradient(0, B.y, 0, B.y + B.h * 0.62);
-  sheen.addColorStop(0, 'rgba(255,255,255,0.24)');
-  sheen.addColorStop(1, 'rgba(255,255,255,0)');
-  ctx.fillStyle = sheen;
-  ctx.fillRect(B.x, B.y, B.w, B.h * 0.62);
-  ctx.restore();
+  const haze = bctx.createRadialGradient(W * 0.5, CTA_BACK.wave.cy, 20, W * 0.5, CTA_BACK.wave.cy, W * 0.86);
+  haze.addColorStop(0, 'rgba(34, 50, 150, 0.22)');
+  haze.addColorStop(0.5, 'rgba(16, 24, 80, 0.08)');
+  haze.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  bctx.fillStyle = haze;
+  bctx.fillRect(0, 0, W, H);
 
-  // Crisp inner rim.
-  roundRectPath(ctx, B.x + 2.5, B.y + 2.5, B.w - 5, B.h - 5, B.r - 2.5);
-  ctx.lineWidth = 3;
-  ctx.strokeStyle = 'rgba(255,255,255,0.34)';
-  ctx.stroke();
+  const STAR_TINTS = ['255,255,255', '202,216,255', '170,182,255'];
+  const twinklers = [];
+  for (let i = 0; i < 260; i++) {
+    const x = rnd() * W;
+    const y = rnd() * H;
+    const r = 0.45 + rnd() * rnd() * 1.25;
+    const a = 0.12 + rnd() * 0.5;
+    const tint = STAR_TINTS[(rnd() * STAR_TINTS.length) | 0];
+    bctx.fillStyle = `rgba(${tint},${a.toFixed(3)})`;
+    bctx.beginPath();
+    bctx.arc(x, y, r, 0, TAU);
+    bctx.fill();
+    if (i < 28) {
+      twinklers.push({ x, y, r: r + 0.3, a: 0.35 + rnd() * 0.4, ph: rnd() * TAU, sp: 0.8 + rnd() * 1.6 });
+    }
+  }
+  bctx.restore();
 
-  // Label.
-  const label = 'Start a Project';
-  const size = fitFont(ctx, [label], 700, SANS, 48, B.w - 96);
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.font = `700 ${size}px ${SANS}`;
-  ctx.fillStyle = '#ffffff';
-  ctx.shadowColor = 'rgba(6, 14, 60, 0.45)';
-  ctx.shadowBlur = 10;
-  ctx.shadowOffsetY = 2;
-  ctx.fillText(label, cx, cy + 3);
-  ctx.restore();
+  // Cool rim light so the face reads as an enamel card like the other faces.
+  roundRectPath(bctx, 3, 3, W - 6, H - 6, R - 3);
+  bctx.lineWidth = 4;
+  const rim = bctx.createLinearGradient(0, 0, W, H);
+  rim.addColorStop(0, 'rgba(180,196,255,0.32)');
+  rim.addColorStop(0.45, 'rgba(120,140,255,0.08)');
+  rim.addColorStop(1, 'rgba(90,110,255,0.22)');
+  bctx.strokeStyle = rim;
+  bctx.stroke();
+
+  // ── static foreground: heading, subtitle, pills ──────────────────────────
+  const fg = makeCanvas(FW, FH);
+  const fctx = faceContext(fg);
+  fctx.save();
+  roundRectPath(fctx, 0, 0, W, H, R);
+  fctx.clip();
+  fctx.textBaseline = 'middle';
+
+  const Hd = CTA_BACK.heading;
+  const headSize = fitSpaced(fctx, Hd.text, 800, SANS, 118, Hd.spacing, Hd.maxW);
+  fctx.font = `800 ${headSize}px ${SANS}`;
+  fctx.fillStyle = '#ffffff';
+  fctx.textAlign = 'left';
+  drawSpacedText(fctx, Hd.text, Hd.cx, Hd.cy, Hd.spacing, 'center');
+
+  fctx.font = `400 ${CTA_BACK.subSize}px ${SANS}`;
+  fctx.fillStyle = 'rgba(190, 192, 202, 0.86)';
+  fctx.textAlign = 'center';
+  for (let i = 0; i < CTA_BACK.subtitle.length; i++) {
+    fctx.fillText(CTA_BACK.subtitle[i], CTA_BACK.subCx, CTA_BACK.subYs[i]);
+  }
+
+  for (const B of CTA_BTNS) {
+    const cx = B.x + B.w / 2, cy = B.y + B.h / 2;
+    if (B.primary) {
+      roundRectPath(fctx, B.x, B.y, B.w, B.h, B.r);
+      fctx.fillStyle = '#ffffff';
+      fctx.fill();
+      fctx.fillStyle = '#07090f';
+    } else {
+      roundRectPath(fctx, B.x, B.y, B.w, B.h, B.r);
+      fctx.fillStyle = 'rgba(255,255,255,0.035)';
+      fctx.fill();
+      roundRectPath(fctx, B.x + 1, B.y + 1, B.w - 2, B.h - 2, B.r - 1);
+      fctx.lineWidth = 2;
+      fctx.strokeStyle = 'rgba(255,255,255,0.26)';
+      fctx.stroke();
+      fctx.fillStyle = '#ffffff';
+    }
+    const labelSize = fitSpaced(fctx, B.label, 700, SANS, 29, 2, B.w - 64, 16);
+    fctx.font = `700 ${labelSize}px ${SANS}`;
+    fctx.textAlign = 'left';
+    fctx.textBaseline = 'middle';
+    drawSpacedText(fctx, B.label, cx, cy + 1.5, 2, 'center');
+  }
+  fctx.restore();
+
+  // One serif size for all three words, fitted on the longest ("Impact").
+  let wordSize = CTA_BACK.word.maxSize;
+  for (; wordSize > 96; wordSize -= 2) {
+    fctx.font = `italic 700 ${wordSize}px ${SERIF}`;
+    if (fctx.measureText(CTA_BACK.words[0]).width <= CTA_BACK.word.maxW) break;
+  }
+
+  // Reusable glow sprites stamped along the wave crest.
+  const glowWide = makeRadialCanvas(128, [
+    [0, 'rgba(44, 64, 255, 0.30)'],
+    [0.45, 'rgba(34, 52, 230, 0.13)'],
+    [1, 'rgba(10, 20, 120, 0)'],
+  ]);
+  const glowCore = makeRadialCanvas(128, [
+    [0, 'rgba(120, 140, 255, 0.42)'],
+    [0.4, 'rgba(70, 92, 255, 0.20)'],
+    [1, 'rgba(30, 46, 220, 0)'],
+  ]);
+
+  // Wave particles: dense along the crest, sparse toward the edges.
+  const wv = CTA_BACK.wave;
+  const PARTICLE_COLS = ['92,108,255', '64,82,255', '122,134,255', '50,68,235', '178,186,255', '156,166,255'];
+  const particles = [];
+  for (let i = 0; i < 520; i++) {
+    const cluster = (rnd() + rnd() + rnd() - 1.5) / 1.5;  // -1..1, densest at 0
+    const major = rnd() < 0.14;
+    particles.push({
+      u: rnd(),
+      g: cluster * 1.22,
+      ph: rnd() * TAU,
+      sp: 0.55 + rnd() * 0.9,
+      s: major ? 2.2 + rnd() * 1.5 : 0.85 + rnd() * rnd() * 1.6,
+      a: major ? 0.5 + rnd() * 0.45 : 0.3 + rnd() * 0.62,
+      col: PARTICLE_COLS[(rnd() * PARTICLE_COLS.length) | 0],
+    });
+  }
+
+  // Wave centre line across the card (logical units).
+  function waveY(u, t) {
+    return wv.cy
+      + wv.amp1 * Math.sin(u * 5.8 + t * 0.62)
+      + wv.amp2 * Math.sin(u * 10.7 - t * 0.44 + 1.3)
+      + wv.amp3 * Math.sin(u * 16.9 + t * 0.82 + 0.6);
+  }
+
+  function draw(ctx, t) {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    ctx.clearRect(0, 0, FW, FH);
+    ctx.drawImage(base, 0, 0);
+
+    // Dynamic layers are clipped to the rounded card.
+    ctx.setTransform(FW / LW, 0, 0, FH / LH, 0, 0);
+    ctx.save();
+    roundRectPath(ctx, 0, 0, W, H, R);
+    ctx.clip();
+
+    // Twinkling stars.
+    for (const s of twinklers) {
+      const a = s.a * (0.45 + 0.55 * Math.sin(t * s.sp + s.ph));
+      if (a <= 0.02) continue;
+      ctx.fillStyle = `rgba(214, 224, 255, ${a.toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, s.r, 0, TAU);
+      ctx.fill();
+    }
+
+    // Blue glow along the wave.
+    ctx.globalCompositeOperation = 'lighter';
+    for (let i = 0; i <= 17; i++) {
+      const u = i / 17;
+      const x = u * W;
+      const y = waveY(u, t);
+      const pulse = 0.75 + 0.25 * Math.sin(u * 9 - t * 0.7);
+      ctx.globalAlpha = 0.6 * pulse;
+      ctx.drawImage(glowWide, x - 165, y - 95, 330, 190);
+      ctx.globalAlpha = 0.52 * pulse;
+      ctx.drawImage(glowCore, x - 95, y - 60, 190, 120);
+    }
+    ctx.globalAlpha = 1;
+
+    // Particle wave.
+    for (const p of particles) {
+      const uu = p.u + Math.sin(t * 0.16 * p.sp + p.ph) * 0.012;
+      const x = uu * W;
+      const y = waveY(uu, t) + p.g * wv.half + Math.sin(t * 0.7 * p.sp + p.ph) * 9;
+      const a = p.a * (0.62 + 0.38 * Math.sin(t * 1.7 * p.sp + p.ph * 1.7));
+      if (a <= 0.02) continue;
+      ctx.fillStyle = `rgba(${p.col},${a.toFixed(3)})`;
+      const s = p.s;
+      if (s < 1.5) {
+        ctx.fillRect(x - s / 2, y - s / 2, s, s);
+      } else {
+        ctx.beginPath();
+        ctx.arc(x, y, s * 0.5, 0, TAU);
+        ctx.fill();
+      }
+    }
+
+    // Rotating italic word: fades up into place, drifts up while fading out.
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    const cycle = CTA_BACK.wordSlot * CTA_BACK.words.length;
+    const u = ((t % cycle) + cycle) % cycle;
+    const outStart = CTA_BACK.wordSlot - 0.16;
+    const outEnd = outStart + CTA_BACK.wordFadeOut;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `italic 700 ${wordSize}px ${SERIF}`;
+    for (let i = 0; i < CTA_BACK.words.length; i++) {
+      let local = u - i * CTA_BACK.wordSlot;
+      if (local < 0) local += cycle;
+      if (local >= outEnd) continue;
+      const alpha = smoothstep(0, CTA_BACK.wordFadeIn, local) * (1 - smoothstep(outStart, outEnd, local));
+      if (alpha <= 0.01) continue;
+      const rise = 1 - easeOutCubic(clamp01(local / CTA_BACK.wordFadeIn));
+      const leave = easeOutCubic(clamp01((local - outStart) / (outEnd - outStart)));
+      const dy = rise * 18 - leave * 16;
+      const text = CTA_BACK.words[i];
+      const tw = ctx.measureText(text).width;
+      const grad = ctx.createLinearGradient(CTA_BACK.word.cx - tw / 2, 0, CTA_BACK.word.cx + tw / 2, 0);
+      grad.addColorStop(0, '#ffffff');
+      grad.addColorStop(0.36, '#ffffff');
+      grad.addColorStop(0.56, '#dfe6ff');
+      grad.addColorStop(0.76, '#aab3f6');
+      grad.addColorStop(1, '#979cea');
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = grad;
+      ctx.fillText(text, CTA_BACK.word.cx, CTA_BACK.word.cy + dy);
+    }
+    ctx.globalAlpha = 1;
+    ctx.restore();
+
+    // Foreground text/pills always on top, crisp.
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(fg, 0, 0);
+  }
+
+  return { draw, initialTime: CTA_BACK.wordFadeIn };
 }
 
 function drawBack(canvas, c) {
@@ -793,7 +1006,12 @@ export function createCardDeckDesign(parentGroup, options = {}) {
   const hitTargets = [];
   const flipTarget = new Array(COUNT).fill(0);
   const flips = Array.from({ length: COUNT }, () => ({ v: 0, vel: 0 }));
-  let ctaHit = null;  // invisible "Start a Project" button tap target on card 01
+  const ctaHits = [];  // invisible button tap targets on card 01's back
+  let ctaBack = null;  // animated painter for card 01's back
+  let ctaBackCtx = null;
+  let ctaBackTex = null;
+  let ctaAnimTime = 0;
+  let ctaDrawnAt = -1;
 
   CARDS.forEach((card, i) => {
     const holder = new THREE.Group();
@@ -812,7 +1030,9 @@ export function createCardDeckDesign(parentGroup, options = {}) {
     const backCanvas = makeCanvas(FW, FH);
     if (card.cta && KIVAS_FACE) {
       drawLogoFront(frontCanvas, card);
-      drawCtaBack(backCanvas, card);
+      ctaBack = buildCtaBack();
+      ctaBackCtx = backCanvas.getContext('2d');
+      ctaBack.draw(ctaBackCtx, ctaBack.initialTime);
     } else {
       drawFront(frontCanvas, card);
       drawBack(backCanvas, card);
@@ -821,6 +1041,7 @@ export function createCardDeckDesign(parentGroup, options = {}) {
     const frontTex = canvasTexture(frontCanvas);
     const backTex = canvasTexture(backCanvas);
     texturesToWarm.push(frontTex, backTex);
+    if (card.cta && KIVAS_FACE) ctaBackTex = backTex;
 
     // Alpha-tested (not alpha-blended) faces: opaque render path, no sorting
     // or blending cost, and the dark body sits behind the rounded corners.
@@ -853,21 +1074,27 @@ export function createCardDeckDesign(parentGroup, options = {}) {
     holder.add(hit);
     hitTargets.push(hit);
 
-    // Card 01 back: invisible tap target matching the drawn CTA button. It
-    // lives on the flipper, so it mirrors the back face as the card turns.
+    // Card 01 back: invisible tap targets matching the two drawn pills. They
+    // live on the flipper, so they mirror the back face as the card turns.
     if (card.cta && KIVAS_FACE) {
       const faceW = CW - 0.024, faceH = CH - 0.024;
-      const pad = 16;  // logical-unit touch slop around the pill
-      const bw = ((CTA_BTN.w + pad) / LW) * faceW;
-      const bh = ((CTA_BTN.h + pad) / LH) * faceH;
-      const bx = ((CTA_BTN.x + CTA_BTN.w / 2) / LW - 0.5) * faceW;
-      const by = (0.5 - (CTA_BTN.y + CTA_BTN.h / 2) / LH) * faceH;
-      ctaHit = new THREE.Mesh(new THREE.PlaneGeometry(bw, bh), hitMat);
-      ctaHit.position.set(bx, by, -FACE_Z - 0.002);
-      ctaHit.rotation.y = Math.PI;
-      ctaHit.visible = false;
-      ctaHit.userData.cta = true;
-      flipper.add(ctaHit);
+      const pad = 14;  // logical-unit touch slop around each pill
+      for (const B of CTA_BTNS) {
+        const bw = ((B.w + pad) / LW) * faceW;
+        const bh = ((B.h + pad) / LH) * faceH;
+        // The back face is mirrored by its 180° Y turn, so a logical x maps
+        // to the opposite flipper-local x for the hit pill as well.
+        const bx = (0.5 - (B.x + B.w / 2) / LW) * faceW;
+        const by = (0.5 - (B.y + B.h / 2) / LH) * faceH;
+        const hit = new THREE.Mesh(new THREE.PlaneGeometry(bw, bh), hitMat);
+        hit.position.set(bx, by, -FACE_Z - 0.002);
+        hit.rotation.y = Math.PI;
+        hit.visible = false;
+        hit.userData.cta = true;
+        hit.userData.ctaUrl = B.url;
+        flipper.add(hit);
+        ctaHits.push(hit);
+      }
     }
   });
 
@@ -1204,13 +1431,13 @@ export function createCardDeckDesign(parentGroup, options = {}) {
       const front = frontIndex();
       const base = Math.round(posTarget);
 
-      // Card 01 back: the "Start a Project" button opens the KIVAS website.
-      // Only live once the back is facing the camera, so tapping the logo side
-      // (or a card that is still flipping) keeps its normal flip behaviour.
-      if (hitIdx === 0 && front === 0 && ctaHit && tapped && flips[0].v > 0.85) {
-        const onButton = raycaster.intersectObject(ctaHit, false).length > 0;
-        if (onButton) {
-          window.location.href = CTA_URL;
+      // Card 01 back: the two pills open the KIVAS website. Only live once
+      // the back is settled and facing the camera, so tapping the logo side
+      // keeps its normal flip behaviour.
+      if (hitIdx === 0 && front === 0 && ctaHits.length && tapped && flipTarget[0] === 1 && flips[0].v > 0.85) {
+        const btn = raycaster.intersectObjects(ctaHits, false)[0];
+        if (btn) {
+          window.location.href = btn.object.userData.ctaUrl;
           return;
         }
       }
@@ -1378,6 +1605,24 @@ export function createCardDeckDesign(parentGroup, options = {}) {
         }
 
         sweepTex.offset.x = -((t * 0.07) % 1);
+      }
+
+      // Card 01 back animation: only while its back is actually showing, at
+      // ~30 fps, so a hidden/face-down card costs nothing. Flipping away and
+      // back restarts the word cycle on "Impact".
+      if (ctaBack) {
+        const backShowing = showDeck && holders[0].visible && flips[0].v > 0.02;
+        if (backShowing) {
+          ctaAnimTime += dt;
+          if (ctaDrawnAt < 0 || ctaAnimTime - ctaDrawnAt >= 1 / 30 - 0.004) {
+            ctaBack.draw(ctaBackCtx, ctaBack.initialTime + ctaAnimTime);
+            ctaBackTex.needsUpdate = true;
+            ctaDrawnAt = ctaAnimTime;
+          }
+        } else {
+          ctaAnimTime = 0;
+          ctaDrawnAt = -1;
+        }
       }
 
       // ── KIVAS logo: forms above the card, then pins as a badge ─────────
