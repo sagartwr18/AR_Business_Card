@@ -451,7 +451,9 @@ export function createCardDeckDesign(parentGroup, options = {}) {
   const _toCam = new THREE.Vector3();
   const _cardPos = new THREE.Vector3();
   const _stagePos = new THREE.Vector3();
-  const _one = new THREE.Vector3(1, 1, 1);
+  const _anchorScale = new THREE.Vector3();
+  const _stageScale = new THREE.Vector3();
+  const _anchorQuat = new THREE.Quaternion();
   const _anchorWorld = new THREE.Matrix4();
   const _invAnchor = new THREE.Matrix4();
   const _stageM = new THREE.Matrix4();
@@ -592,15 +594,23 @@ export function createCardDeckDesign(parentGroup, options = {}) {
       camera.getWorldQuaternion(_camQ);
       parentGroup.updateWorldMatrix(true, false);
       _anchorWorld.copy(parentGroup.matrixWorld);
-      _cardPos.setFromMatrixPosition(_anchorWorld);
+      // MindAR scales the anchor group by the target image width from the
+      // .mind file, so the printed card is hundreds of world units wide on a
+      // real phone (anchor-local units are card widths, world units are not).
+      // Measure that card width from the anchor matrix and express every
+      // stage offset / the stage scale in it — the deck then keeps the same
+      // size and height above the card at any anchor scale (including the
+      // harness's unit scale).
+      _anchorWorld.decompose(_cardPos, _anchorQuat, _anchorScale);
+      const cardW = Math.max(Math.abs(_anchorScale.x), Math.abs(_anchorScale.y), 1e-6);
       _up.set(0, 1, 0).applyQuaternion(_camQ);
       _toCam.set(0, 0, 1).applyQuaternion(_camQ);
       _stagePos.copy(_cardPos)
-        .addScaledVector(_up, LIFT * e)
-        .addScaledVector(_toCam, PUSH * e);
+        .addScaledVector(_up, LIFT * cardW * e)
+        .addScaledVector(_toCam, PUSH * cardW * e);
       _leanQ.setFromAxisAngle(_axisX, -LEAN);
       _stageQ.copy(_camQ).multiply(_leanQ);
-      _stageM.compose(_stagePos, _stageQ, _one);
+      _stageM.compose(_stagePos, _stageQ, _stageScale.setScalar(cardW));
       _localM.multiplyMatrices(_invAnchor.copy(_anchorWorld).invert(), _stageM);
       _localM.decompose(root.position, root.quaternion, root.scale);
 
