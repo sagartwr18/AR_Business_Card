@@ -17,7 +17,7 @@ const DESIGN_LOADERS = {
   '2': () => import('./designs/studioProduct.js?v=1'),
   '3': () => import('./designs/chromeLogo.js?v=1'),
   '4': () => import('./designs/cinematicVideo.js?v=1'),
-  '5': () => import('./designs/cardDeck.js?v=8'),
+  '5': () => import('./designs/cardDeck.js?v=9'),
 };
 const DESIGN_FACTORIES = {
   '1': 'createGlassCardDesign',

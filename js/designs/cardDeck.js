@@ -24,9 +24,9 @@
  *
  * Card 01 is the company card: the colourful KIVAS logo on the front and a
  * landing-page style back (starry space + blue particle wave, "EXPERIENCE"
- * heading, rotating Impact / Art / Tech word, subtitle and two pills:
- * "START A PROJECT" → https://kivastech.com/ and "OUR WORK" → the site's
- * work section). Cards 02–04 are the service cards and are drawn as before.
+ * heading, rotating Impact / Art / Tech word, subtitle and a single
+ * "START A PROJECT" pill → https://kivastech.com/). Cards 02–04 are the
+ * service cards and are drawn as before.
  */
 import * as THREE from 'three';
 import {
@@ -90,12 +90,11 @@ const BADGE_SIZE = 0.13;         // width of the resting brand badge
 const BADGE_Y = CH / 2 + 0.105;  // floats just clear of the open fan's top edge
 
 // Card 01 is the company card: KIVAS logo on the front and a landing-page
-// style back (rotating serif word, particle wave, two pills) adapted from
-// the reference clip. Both buttons open the website in the same tab.
+// style back (rotating serif word, particle wave, a single pill) adapted
+// from the reference clip. The pill opens the website in the same tab.
 const CTA_URL = 'https://kivastech.com/';
-const CTA_WORK_URL = 'https://kivastech.com/#work';
-// Back layout in logical face units (LW x LH). The pills are shared by the
-// 2D drawing and the 3D tap targets, so visuals and hit areas never drift.
+// Back layout in logical face units (LW x LH). The pill is shared by the
+// 2D drawing and the 3D tap target, so visuals and hit area never drift.
 const CTA_BACK = {
   radius: 62,
   words: ['Impact', 'Art', 'Tech'],
@@ -111,8 +110,7 @@ const CTA_BACK = {
   wave: { cy: 378, amp1: 26, amp2: 14, amp3: 8, half: 82 },
 };
 const CTA_BTNS = [
-  { x: 52, y: 702, w: 352, h: 98, r: 49, label: 'START A PROJECT', url: CTA_URL, primary: true },
-  { x: 424, y: 702, w: 244, h: 98, r: 49, label: 'OUR WORK', url: CTA_WORK_URL, primary: false },
+  { x: 150, y: 702, w: 420, h: 98, r: 49, label: 'START A PROJECT', url: CTA_URL, primary: true },
 ];
 
 const SANS = '"Segoe UI", system-ui, -apple-system, sans-serif';
@@ -569,10 +567,10 @@ const TAU = Math.PI * 2;
 
 // Card 01 back, after the reference landing page: dark starry space with a
 // blue particle wave, a bold white "EXPERIENCE" heading, an italic serif word
-// that cycles through Impact / Art / Tech, two grey subtitle lines and two
-// pills (filled "START A PROJECT" + outlined "OUR WORK"). Everything is
-// re-laid out for the portrait card. The static layers are painted once; the
-// wave, twinkling stars and rotating word are drawn per frame (throttled).
+// that cycles through Impact / Art / Tech, two grey subtitle lines and one
+// filled pill ("START A PROJECT"). Everything is re-laid out for the
+// portrait card. The static layers are painted once; the wave, twinkling
+// stars and rotating word are drawn per frame (throttled).
 function buildCtaBack() {
   const W = LW, H = LH, R = CTA_BACK.radius;
   const rnd = makeRng(0x51a7c0de);
@@ -1006,7 +1004,7 @@ export function createCardDeckDesign(parentGroup, options = {}) {
   const hitTargets = [];
   const flipTarget = new Array(COUNT).fill(0);
   const flips = Array.from({ length: COUNT }, () => ({ v: 0, vel: 0 }));
-  const ctaHits = [];  // invisible button tap targets on card 01's back
+  const ctaHits = [];  // invisible "START A PROJECT" tap target on card 01's back
   let ctaBack = null;  // animated painter for card 01's back
   let ctaBackCtx = null;
   let ctaBackTex = null;
@@ -1074,11 +1072,11 @@ export function createCardDeckDesign(parentGroup, options = {}) {
     holder.add(hit);
     hitTargets.push(hit);
 
-    // Card 01 back: invisible tap targets matching the two drawn pills. They
-    // live on the flipper, so they mirror the back face as the card turns.
+    // Card 01 back: invisible tap target matching the drawn CTA pill. It
+    // lives on the flipper, so it mirrors the back face as the card turns.
     if (card.cta && KIVAS_FACE) {
       const faceW = CW - 0.024, faceH = CH - 0.024;
-      const pad = 14;  // logical-unit touch slop around each pill
+      const pad = 14;  // logical-unit touch slop around the pill
       for (const B of CTA_BTNS) {
         const bw = ((B.w + pad) / LW) * faceW;
         const bh = ((B.h + pad) / LH) * faceH;
@@ -1431,9 +1429,9 @@ export function createCardDeckDesign(parentGroup, options = {}) {
       const front = frontIndex();
       const base = Math.round(posTarget);
 
-      // Card 01 back: the two pills open the KIVAS website. Only live once
-      // the back is settled and facing the camera, so tapping the logo side
-      // keeps its normal flip behaviour.
+      // Card 01 back: the "START A PROJECT" pill opens the KIVAS website.
+      // Only live once the back is settled and facing the camera, so tapping
+      // the logo side keeps its normal flip behaviour.
       if (hitIdx === 0 && front === 0 && ctaHits.length && tapped && flipTarget[0] === 1 && flips[0].v > 0.85) {
         const btn = raycaster.intersectObjects(ctaHits, false)[0];
         if (btn) {
